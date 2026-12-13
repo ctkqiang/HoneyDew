@@ -1,28 +1,23 @@
-/**
- * telnet_honeypot.c
+/* SPDX-License-Identifier: MIT
  *
- * Telnet 蜜罐服务，模拟 Linux BusyBox telnet 登录。
- * 捕获攻击者凭据和 shell 命令，用于审计日志记录。
+ * Telnet listener.
  */
-
 #include "../../include/audit.h"
 #include "../../include/config.h"
 #include "../../include/connection.h"
 #include "../../include/dispatcher.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #define TELNET_RECV_BUFFER_SIZE 4096
 #define TELNET_CMD_BUFFER_SIZE 1024
-#define TELNET_MAX_AUTH_ATTEMPTS 2
+#define TELNET_MAX_AUTH_ATTEMPTS 1
 #define TELNET_SHELL_PROMPT "root@honeydew:~# "
 
 #define TELNET_BANNER "\r\nUbuntu 22.04.3 LTS\r\nhoneydew login: "
@@ -44,10 +39,11 @@ static const unsigned char iac_wont_echo[] = {0xFF, 0xFC, 0x01};
 /* 内部辅助函数                                                               */
 /* ========================================================================== */
 
-static void telnet_generate_session_id(char *buf, size_t len, int fd) {
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME, &ts);
-  snprintf(buf, len, "telnet_%d_%ld_%ld", fd, ts.tv_sec, ts.tv_nsec);
+static void telnet_generate_session_id(char *buf, size_t len, hd_socket_t fd) {
+  char identifier[AUDIT_MAX_SESSION_ID_LEN];
+  (void)fd;
+  audit_generate_session_id(identifier, sizeof(identifier));
+  snprintf(buf, len, "telnet-%s", identifier);
 }
 
 static void telnet_strip_crlf(char *str) {
@@ -57,10 +53,10 @@ static void telnet_strip_crlf(char *str) {
 }
 
 /**
- * 从原始输入中剥离 Telnet IAC 协商字节。
- * IAC 命令是以 0xFF 开头的 3 字节序列。
+ * 从原始输入中剥离 Telnet IAC 协商bytes。
+ * IAC 命令是以 0xFF 开头的 3 bytes序列。
  * 子协商（0xFF 0xFA ... 0xFF 0xF0）也会被剥离。
- * 返回写入 dst 的干净字节数。
+ * 返回写入 dst 的干净bytes数。
  */
 static size_t telnet_strip_iac(const unsigned char *src, size_t src_len,
                                char *dst, size_t dst_cap) {
@@ -85,7 +81,7 @@ static size_t telnet_strip_iac(const unsigned char *src, size_t src_len,
       }
 
       if (cmd >= 0xFB && cmd <= 0xFE) {
-        /* WILL / WONT / DO / DONT：3 字节命令 */
+        /* WILL / WONT / DO / DONT：3 bytes命令 */
         si += 3;
         continue;
       }
@@ -97,7 +93,7 @@ static size_t telnet_strip_iac(const unsigned char *src, size_t src_len,
         continue;
       }
 
-      /* 其他 2 字节 IAC 命令（例如 IAC NOP、IAC GA） */
+      /* 其他 2 bytes IAC 命令（例如 IAC NOP、IAC GA） */
       si += 2;
       continue;
     }
@@ -109,29 +105,29 @@ static size_t telnet_strip_iac(const unsigned char *src, size_t src_len,
   return di;
 }
 
-static ssize_t telnet_send(int fd, const void *data, size_t len) {
-  return send(fd, data, len, 0);
+static hd_ssize_t telnet_send(hd_socket_t fd, const void *data, size_t len) {
+  return hd_send(fd, data, len);
 }
 
-static ssize_t telnet_send_str(int fd, const char *str) {
-  return send(fd, str, strlen(str), 0);
+static hd_ssize_t telnet_send_str(hd_socket_t fd, const char *str) {
+  return hd_send(fd, str, strlen(str));
 }
 
 /**
- * 从 Telnet 客户端读取一行，剥离 IAC 字节。
+ * 从 Telnet 客户端读取一行，剥离 IAC bytes。
  * 返回干净行的长度，断开连接或出错时返回 -1。
  */
-static ssize_t telnet_read_line(int fd, char *out, size_t out_cap) {
+static hd_ssize_t telnet_read_line(hd_socket_t fd, char *out, size_t out_cap) {
   unsigned char raw[TELNET_RECV_BUFFER_SIZE];
 
   memset(raw, 0, sizeof(raw));
-  ssize_t n = recv(fd, raw, sizeof(raw) - 1, 0);
+  hd_ssize_t n = hd_recv(fd, raw, sizeof(raw) - 1);
   if (n <= 0)
     return -1;
 
   telnet_strip_iac(raw, (size_t)n, out, out_cap);
   telnet_strip_crlf(out);
-  return (ssize_t)strlen(out);
+  return (hd_ssize_t)strlen(out);
 }
 
 /* ========================================================================== */
@@ -194,7 +190,7 @@ static const char *telnet_fake_response(const char *cmd, const char *remote_ip,
     /* 提取 URL 用于日志记录 */
     const char *url_start = strstr(cmd, "http");
     if (url_start) {
-      UTILITIES_LOG_WARN("[Telnet蜜罐] 检测到下载尝试: URL=\"%s\" 来自 %s:%d",
+      UTILITIES_LOG_WARN("[telnet] download attempt: URL=\"%s\" from %s:%d",
                          url_start, remote_ip, remote_port);
     }
     if (strstr(cmd, "wget"))
@@ -228,18 +224,18 @@ static const char *telnet_fake_response(const char *cmd, const char *remote_ip,
 /* ========================================================================== */
 
 void run_telnet_service(connection_t *conn) {
-  char session_id[AUDIT_MAX_SESSION_ID_LEN];
+  char session_id[128];
   telnet_generate_session_id(session_id, sizeof(session_id),
                              conn->socket_file_descriptor);
 
-  UTILITIES_LOG_INFO("[Telnet蜜罐] 新会话建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[telnet] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port,
                      conn->socket_file_descriptor);
 
   audit_record_connection(&g_audit, TELNET_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
 
-  int fd = conn->socket_file_descriptor;
+  hd_socket_t fd = conn->socket_file_descriptor;
   char line_buf[TELNET_CMD_BUFFER_SIZE];
   int auth_attempts = 0;
   int authenticated = 0;
@@ -255,7 +251,7 @@ void run_telnet_service(connection_t *conn) {
     }
 
     /* 读取用户名 */
-    ssize_t ulen = telnet_read_line(fd, line_buf, sizeof(line_buf));
+    hd_ssize_t ulen = telnet_read_line(fd, line_buf, sizeof(line_buf));
     if (ulen < 0)
       goto session_end;
 
@@ -268,7 +264,7 @@ void run_telnet_service(connection_t *conn) {
     telnet_send_str(fd, "Password: ");
 
     /* 读取密码 */
-    ssize_t plen = telnet_read_line(fd, line_buf, sizeof(line_buf));
+    hd_ssize_t plen = telnet_read_line(fd, line_buf, sizeof(line_buf));
 
     /* 发送 IAC WONT ECHO 以重新启用客户端回显 */
     telnet_send(fd, iac_wont_echo, sizeof(iac_wont_echo));
@@ -282,7 +278,7 @@ void run_telnet_service(connection_t *conn) {
     password[sizeof(password) - 1] = '\0';
 
     UTILITIES_LOG_WARN(
-        "[Telnet蜜罐] 捕获凭据: 用户=\"%s\" 密码=\"%s\" 来自 %s:%d", username,
+        "[telnet] credential captured: user=\"%s\" pass=\"%s\" from %s:%d", username,
         password, conn->remote_ip, conn->remote_port);
 
     audit_record_auth(&g_audit, TELNET_PROTOCOL, conn->remote_ip,
@@ -296,12 +292,12 @@ void run_telnet_service(connection_t *conn) {
   }
 
   if (!authenticated) {
-    UTILITIES_LOG_INFO("[Telnet蜜罐] 认证阶段断开: %s:%d", conn->remote_ip,
+    UTILITIES_LOG_INFO("[telnet] disconnected during authentication: %s:%d", conn->remote_ip,
                        conn->remote_port);
     goto session_end;
   }
 
-  UTILITIES_LOG_WARN("[Telnet蜜罐] 攻击者已\"登录\": %s:%d", conn->remote_ip,
+  UTILITIES_LOG_WARN("[telnet] session granted: %s:%d", conn->remote_ip,
                      conn->remote_port);
 
   /* ---- 登录后 MOTD 和 shell 循环 ---- */
@@ -310,14 +306,14 @@ void run_telnet_service(connection_t *conn) {
   while (1) {
     telnet_send_str(fd, TELNET_SHELL_PROMPT);
 
-    ssize_t clen = telnet_read_line(fd, line_buf, sizeof(line_buf));
+    hd_ssize_t clen = telnet_read_line(fd, line_buf, sizeof(line_buf));
     if (clen < 0)
       break;
 
     if (strlen(line_buf) == 0)
       continue;
 
-    UTILITIES_LOG_WARN("[Telnet蜜罐] 执行命令: \"%s\" 来自 %s:%d", line_buf,
+    UTILITIES_LOG_WARN("[telnet] command executed: \"%s\" from %s:%d", line_buf,
                        conn->remote_ip, conn->remote_port);
 
     audit_record_command(&g_audit, TELNET_PROTOCOL, conn->remote_ip,
@@ -326,7 +322,7 @@ void run_telnet_service(connection_t *conn) {
     const char *response =
         telnet_fake_response(line_buf, conn->remote_ip, conn->remote_port);
     if (!response) {
-      UTILITIES_LOG_INFO("[Telnet蜜罐] 攻击者退出 shell: %s:%d",
+      UTILITIES_LOG_INFO("[telnet] shell closed by client: %s:%d",
                          conn->remote_ip, conn->remote_port);
       break;
     }
@@ -337,10 +333,9 @@ void run_telnet_service(connection_t *conn) {
   }
 
 session_end:
-  UTILITIES_LOG_INFO("[Telnet蜜罐] 会话已关闭: %s:%d", conn->remote_ip,
+  UTILITIES_LOG_INFO("[telnet] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 
   audit_record_disconnect(&g_audit, TELNET_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
-  close(conn->socket_file_descriptor);
 }

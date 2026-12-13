@@ -19,21 +19,18 @@ assignees: ctkqiang
 请描述你考虑过的其他替代方案或功能。
 
 **涉及的协议/模块**
-- [ ] HTTP 蜜罐
-- [ ] SSH 蜜罐
-- [ ] FTP 蜜罐
-- [ ] Telnet 蜜罐
-- [ ] SMTP 蜜罐
-- [ ] MySQL 蜜罐
-- [ ] Redis 蜜罐
-- [ ] PostgreSQL 蜜罐
-- [ ] POP3 蜜罐
-- [ ] IMAP 蜜罐
-- [ ] DNS 蜜罐
-- [ ] QuestDB 蜜罐
-- [ ] 审计追踪系统
-- [ ] 日志系统
-- [ ] 构建系统
+- [ ] HTTP / Elasticsearch
+- [ ] SSH
+- [ ] FTP / Telnet
+- [ ] SMTP / POP3 / IMAP
+- [ ] MySQL / PostgreSQL / QuestDB
+- [ ] Redis / Memcached
+- [ ] MSSQL / SMB
+- [ ] VNC / SOCKS5 / MQTT
+- [ ] DNS / SIP / SNMP / NTP / TFTP
+- [ ] 审计 / 告警 / canary
+- [ ] 配置 / OpenCanary 兼容
+- [ ] 构建 / 部署 / 平台支持
 - [ ] 其他
 
 **补充说明**

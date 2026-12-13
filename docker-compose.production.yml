@@ -1,0 +1,22 @@
+# Production overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.production.yml up -d
+#
+# The production configuration binds standard service ports (22, 80, 53, ...).
+# NET_BIND_SERVICE lets the non-root container bind them on Linux. Host
+# networking preserves source addresses; do not put a cloud load balancer in
+# front of a honeypot unless you understand that it rewrites the peer address.
+services:
+  honeydew:
+    command:
+      - "--config"
+      - "/etc/honeydew/honeydew.production.json"
+      - "--foreground"
+    cap_add:
+      - NET_BIND_SERVICE
+    cap_drop:
+      - ALL
+    volumes:
+      - honeydew-production-data:/var/lib/honeydew
+
+volumes:
+  honeydew-production-data:

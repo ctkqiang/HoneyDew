@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: honeydew-config
+  namespace: honeydew
+  labels:
+    app.kubernetes.io/name: honeydew
+data:
+  honeydew.json: |
+    {
+      "device": {
+        "name": "honeydew-k8s"
+      },
+      "profile": "dev",
+      "bind": "0.0.0.0",
+      "max_connections": 1024,
+      "max_connections_per_ip": 32,
+      "idle_timeout": 60,
+      "ssh_host_key": "/var/lib/honeydew/keys/ssh_host_rsa_key",
+      "log": {
+        "level": "info",
+        "json": true,
+        "console": true,
+        "color": "off",
+        "file": ""
+      },
+      "audit": {
+        "enabled": true,
+        "dir": "/var/lib/honeydew/logs/audit",
+        "capture_credentials": true
+      },
+      "alerts": {
+        "webhook": {
+          "url": "",
+          "token": "",
+          "min_severity": "high"
+        },
+        "syslog": {
+          "host": "",
+          "port": 514,
+          "min_severity": "high"
+        }
+      },
+      "canary": {
+        "http_token": "",
+        "http_path": "/canary",
+        "dns_zone": ""
+      },
+      "allowlist": []
+    }

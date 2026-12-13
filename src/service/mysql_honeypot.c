@@ -1,15 +1,14 @@
 #include "../../include/audit.h"
 #include "../../include/connection.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #ifdef __APPLE__
 #include <stdlib.h>
@@ -31,8 +30,7 @@ static void mysql_generate_salt(unsigned char *buf, size_t len) {
                                 "0123456789";
 
   unsigned char rand_bytes[32];
-  if (getrandom(rand_bytes, sizeof(rand_bytes), GRND_RANDOM) ==
-      sizeof(rand_bytes)) {
+  if (hd_random_bytes(rand_bytes, sizeof(rand_bytes)) == 0) {
     for (size_t i = 0; i < len; i++) {
       buf[i] = (unsigned char)
           charset[rand_bytes[i % sizeof(rand_bytes)] % (sizeof(charset) - 1)];
@@ -77,7 +75,7 @@ static size_t mysql_build_greeting_packet(unsigned char *buf, size_t buf_size,
   /* 能力标志位：CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS |
      CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41 |
      CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH */
-  uint32_t capabilities = 0x0000F7DF;
+  uint32_t capabilities = 0x0008F7DF;
   uint16_t cap_lower = (uint16_t)(capabilities & 0xFFFF);
   uint16_t cap_upper = (uint16_t)((capabilities >> 16) & 0xFFFF);
   uint16_t status_flags = 0x0002; /* 服务器状态：自动提交 */
@@ -139,10 +137,10 @@ static size_t mysql_build_greeting_packet(unsigned char *buf, size_t buf_size,
 static size_t mysql_build_error_packet(unsigned char *buf, size_t buf_size,
                                        uint8_t seq_id, const char *username,
                                        const char *remote_ip) {
-  char message[256];
+  char message[512];
   snprintf(message, sizeof(message),
-           "Access denied for user '%s'@'%s' (using password: YES)", username,
-           remote_ip);
+           "Access denied for user '%.200s'@'%.60s' (using password: YES)",
+           username, remote_ip);
   size_t msg_len = strlen(message);
 
   /* 载荷：0xFF + 错误码(2) + '#' + SQL状态码(5) + 消息 */
@@ -175,15 +173,15 @@ static size_t mysql_build_error_packet(unsigned char *buf, size_t buf_size,
 static const char *mysql_extract_username(const unsigned char *pkt,
                                           size_t pkt_len) {
   /*
-   * MySQL HandshakeResponse41 载荷布局（4 字节头部之后）：
-   *   4 字节  能力标志位
-   *   4 字节  最大数据包大小
-   *   1 字节  字符集
-   *  23 字节  保留字段（全零）
+   * MySQL HandshakeResponse41 载荷布局（4 bytes头部之后）：
+   *   4 bytes  能力标志位
+   *   4 bytes  最大数据包大小
+   *   1 bytes  字符集
+   *  23 bytes  保留字段（全零）
    *   以 NUL 结尾的用户名字符串
    *
-   * 用户名的最小偏移量 = 4 + 4 + 1 + 23 = 载荷中的第 32 字节。
-   * 加上 4 字节数据包头部，即原始数据包中的偏移量为 36。
+   * 用户名的最小偏移量 = 4 + 4 + 1 + 23 = 载荷中的第 32 bytes。
+   * 加上 4 bytes数据包头部，即原始数据包中的偏移量为 36。
    */
   static const size_t USERNAME_OFFSET = 36;
 
@@ -201,15 +199,37 @@ static const char *mysql_extract_username(const unsigned char *pkt,
   return start;
 }
 
+static void mysql_extract_auth_response(const unsigned char *packet,
+                                        size_t packet_length, char *output,
+                                        size_t output_size) {
+  output[0] = '\0';
+  if (packet_length <= 36) {
+    return;
+  }
+  size_t offset = 36;
+  while (offset < packet_length && packet[offset] != 0) {
+    offset++;
+  }
+  if (offset + 2 >= packet_length) {
+    return;
+  }
+  offset++; /* NUL after username */
+  size_t hash_length = packet[offset++];
+  if (hash_length > 32 || offset + hash_length > packet_length) {
+    return;
+  }
+  hd_hex_encode(packet + offset, hash_length, output, output_size);
+}
+
 static void mysql_extract_and_log_query(const unsigned char *pkt,
                                         size_t pkt_len, const char *remote_ip,
                                         uint16_t remote_port,
                                         const char *session_id) {
   /*
    * MySQL COM_QUERY 数据包：
-   *   3 字节  载荷长度
-   *   1 字节  序列号
-   *   1 字节  命令类型（0x03 = COM_QUERY）
+   *   3 bytes  载荷长度
+   *   1 bytes  序列号
+   *   1 bytes  命令类型（0x03 = COM_QUERY）
    *   其余    查询字符串（非 NUL 结尾）
    */
   if (pkt_len < 5) {
@@ -226,13 +246,13 @@ static void mysql_extract_and_log_query(const unsigned char *pkt,
     memcpy(query, pkt + 5, query_len);
     query[query_len] = '\0';
 
-    UTILITIES_LOG_WARN("[MySQL蜜罐] 捕获SQL查询: \"%s\" 来自 %s:%d", query,
+    UTILITIES_LOG_WARN("[mysql] SQL query: \"%s\" from %s:%d", query,
                        remote_ip, remote_port);
 
     audit_record_command(&g_audit, MYSQL_PROTOCOL, remote_ip, remote_port,
                          session_id, query);
   } else {
-    UTILITIES_LOG_WARN("[MySQL蜜罐] 捕获命令类型: 0x%02X 来自 %s:%d", cmd,
+    UTILITIES_LOG_WARN("[mysql] command type: 0x%02X from %s:%d", cmd,
                        remote_ip, remote_port);
   }
 }
@@ -241,7 +261,7 @@ void run_mysql_service(connection_t *conn) {
   char session_id[AUDIT_MAX_SESSION_ID_LEN];
   audit_generate_session_id(session_id, sizeof(session_id));
 
-  UTILITIES_LOG_INFO("[MySQL蜜罐] 新连接建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[mysql] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port,
                      conn->socket_file_descriptor);
 
@@ -253,82 +273,82 @@ void run_mysql_service(connection_t *conn) {
   static uint32_t connection_counter = 0;
   uint32_t conn_id;
 
-  pthread_mutex_lock(&conn->mutex);
+  hd_mutex_lock(&conn->mutex);
   conn_id = ++connection_counter;
-  pthread_mutex_unlock(&conn->mutex);
+  hd_mutex_unlock(&conn->mutex);
 
-  int fd = conn->socket_file_descriptor;
+  hd_socket_t fd = conn->socket_file_descriptor;
 
   /* 1. 发送 MySQL 握手问候包 */
   unsigned char greeting[MYSQL_HONEYPOT_GREETING_SIZE];
   size_t greeting_len =
       mysql_build_greeting_packet(greeting, sizeof(greeting), conn_id);
   if (greeting_len == 0) {
-    UTILITIES_LOG_ERROR("[MySQL蜜罐] 构建握手包失败: %s:%d", conn->remote_ip,
+    UTILITIES_LOG_ERROR("[mysql] handshake build failed: %s:%d", conn->remote_ip,
                         conn->remote_port);
-    close(fd);
     return;
   }
 
-  ssize_t sent = send(fd, greeting, greeting_len, 0);
+  hd_ssize_t sent = hd_send(fd, greeting, greeting_len);
   if (sent <= 0) {
-    UTILITIES_LOG_ERROR("[MySQL蜜罐] 发送握手包失败: %s:%d (errno=%d)",
+    UTILITIES_LOG_ERROR("[mysql] handshake send failed: %s:%d (errno=%d)",
                         conn->remote_ip, conn->remote_port, errno);
-    close(fd);
     return;
   }
 
-  UTILITIES_LOG_DEBUG("[MySQL蜜罐] 握手包已发送 (%zd 字节): %s:%d", sent,
+  UTILITIES_LOG_DEBUG("[mysql] handshake sent (%zd bytes): %s:%d", sent,
                       conn->remote_ip, conn->remote_port);
 
   /* 2. 接收客户端认证响应 */
   unsigned char recv_buf[MYSQL_HONEYPOT_RECV_BUF_SIZE];
-  ssize_t received = recv(fd, recv_buf, sizeof(recv_buf), 0);
+  hd_ssize_t received = hd_recv(fd, recv_buf, sizeof(recv_buf));
 
   if (received <= 0) {
-    UTILITIES_LOG_INFO("[MySQL蜜罐] 客户端未响应或断开: %s:%d", conn->remote_ip,
+    UTILITIES_LOG_INFO("[mysql] client disconnected without response: %s:%d", conn->remote_ip,
                        conn->remote_port);
-    close(fd);
     return;
   }
 
-  UTILITIES_LOG_DEBUG("[MySQL蜜罐] 收到认证数据 (%zd 字节): %s:%d", received,
+  UTILITIES_LOG_DEBUG("[mysql] authentication data received (%zd bytes): %s:%d", received,
                       conn->remote_ip, conn->remote_port);
 
   const char *username = mysql_extract_username(recv_buf, (size_t)received);
   if (!username || username[0] == '\0') {
     username = "(unknown)";
   }
+  char auth_response[80];
+  mysql_extract_auth_response(recv_buf, (size_t)received, auth_response,
+                              sizeof(auth_response));
 
-  UTILITIES_LOG_WARN("[MySQL蜜罐] 捕获登录尝试: 用户=\"%s\" 来自 %s:%d",
-                     username, conn->remote_ip, conn->remote_port);
+  UTILITIES_LOG_WARN(
+      "[mysql] login attempt: user=\"%s\" auth_response=%s from %s:%d", username,
+      auth_response[0] ? auth_response : "-", conn->remote_ip,
+      conn->remote_port);
 
   audit_record_auth(&g_audit, MYSQL_PROTOCOL, conn->remote_ip,
-                    conn->remote_port, session_id, username, "", 0);
+                    conn->remote_port, session_id, username,
+                    auth_response[0] ? auth_response : "", 0);
 
   /* 3. 回复 Access Denied 错误包 */
   unsigned char err_pkt[512];
   size_t err_len = mysql_build_error_packet(err_pkt, sizeof(err_pkt), 2,
                                             username, conn->remote_ip);
   if (err_len > 0) {
-    send(fd, err_pkt, err_len, 0);
-    UTILITIES_LOG_DEBUG("[MySQL蜜罐] 已发送拒绝访问响应: %s:%d",
+    hd_send(fd, err_pkt, err_len);
+    UTILITIES_LOG_DEBUG("[mysql] access denied response sent: %s:%d",
                         conn->remote_ip, conn->remote_port);
   }
 
   /* 4. 继续监听后续数据, 捕获可能的SQL查询 */
-  struct timeval tv;
-  tv.tv_sec = 3;
-  tv.tv_usec = 0;
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  hd_set_timeouts(fd, 3000, 0);
 
   for (;;) {
-    received = recv(fd, recv_buf, sizeof(recv_buf), 0);
+    received = hd_recv(fd, recv_buf, sizeof(recv_buf));
     if (received <= 0) {
       break;
     }
 
-    UTILITIES_LOG_WARN("[MySQL蜜罐] 错误响应后仍收到数据 (%zd 字节): %s:%d",
+    UTILITIES_LOG_WARN("[mysql] data received after error response (%zd bytes): %s:%d",
                        received, conn->remote_ip, conn->remote_port);
 
     mysql_extract_and_log_query(recv_buf, (size_t)received, conn->remote_ip,
@@ -340,15 +360,14 @@ void run_mysql_service(connection_t *conn) {
         mysql_build_error_packet(err_pkt, sizeof(err_pkt), (uint8_t)(seq + 1),
                                  username, conn->remote_ip);
     if (err_len > 0) {
-      send(fd, err_pkt, err_len, 0);
+      hd_send(fd, err_pkt, err_len);
     }
   }
 
-  close(fd);
 
   audit_record_disconnect(&g_audit, MYSQL_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
 
-  UTILITIES_LOG_INFO("[MySQL蜜罐] 会话已关闭: %s:%d", conn->remote_ip,
+  UTILITIES_LOG_INFO("[mysql] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 }

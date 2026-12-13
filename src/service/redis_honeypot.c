@@ -1,24 +1,17 @@
-/**
- * Copyright (c) 2025 zhongtianqiang
+/* SPDX-License-Identifier: MIT
  *
- * Redis 蜜罐服务 - 模拟 Redis 6.2.6 无认证实例
- *
- * 模拟常见的 Redis 错误配置场景：未设置密码保护。
- * 支持 RESP 协议数组格式和内联命令两种解析方式。
- * 记录所有攻击者命令，重点监控 CONFIG SET、SLAVEOF、EVAL 等高危操作。
+ * Redis listener.
  */
-
 #include "../../include/audit.h"
 #include "../../include/config.h"
 #include "../../include/connection.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #define REDIS_RECV_BUFFER_SIZE 4096
 #define REDIS_MAX_ARGS 32
@@ -40,15 +33,15 @@ static void redis_str_toupper(char *dst, const char *src, size_t max_len) {
   dst[i] = '\0';
 }
 
-static ssize_t redis_send(int fd, const char *data, size_t len) {
-  return send(fd, data, len, 0);
+static hd_ssize_t redis_send(hd_socket_t fd, const char *data, size_t len) {
+  return hd_send(fd, data, len);
 }
 
-static ssize_t redis_send_str(int fd, const char *str) {
+static hd_ssize_t redis_send_str(hd_socket_t fd, const char *str) {
   return redis_send(fd, str, strlen(str));
 }
 
-static ssize_t redis_send_bulk_string(int fd, const char *str) {
+static hd_ssize_t redis_send_bulk_string(hd_socket_t fd, const char *str) {
   char header[64];
   size_t len = strlen(str);
   snprintf(header, sizeof(header), "$%zu\r\n", len);
@@ -68,7 +61,7 @@ typedef struct {
 
 /**
  * 解析 RESP 数组格式: *N\r\n$len\r\n...\r\n
- * 返回消耗的字节数，失败返回 0
+ * 返回消耗的bytes数，失败返回 0
  */
 static size_t redis_parse_resp_array(const char *buf, size_t buf_len,
                                      redis_command_t *cmd) {
@@ -123,7 +116,7 @@ static size_t redis_parse_resp_array(const char *buf, size_t buf_len,
 
 /**
  * 解析内联命令格式: COMMAND arg1 arg2...\r\n
- * 返回消耗的字节数，失败返回 0
+ * 返回消耗的bytes数，失败返回 0
  */
 static size_t redis_parse_inline(const char *buf, size_t buf_len,
                                  redis_command_t *cmd) {
@@ -236,30 +229,30 @@ static const char *REDIS_FAKE_KEYS = "*4\r\n"
                                      "$18\r\ntokens:refresh_key\r\n"
                                      "$20\r\napi_keys:production\r\n";
 
-static void redis_handle_info(int fd) {
+static void redis_handle_info(hd_socket_t fd) {
   char resp[REDIS_RESP_BUFFER_SIZE];
   size_t info_len = strlen(REDIS_FAKE_INFO);
   snprintf(resp, sizeof(resp), "$%zu\r\n%s\r\n", info_len, REDIS_FAKE_INFO);
   redis_send_str(fd, resp);
 }
 
-static void redis_handle_config_get(int fd, const redis_command_t *cmd,
+static void redis_handle_config_get(hd_socket_t fd, const redis_command_t *cmd,
                                     const char *remote_ip, int remote_port) {
   if (cmd->argc >= 3) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] CONFIG GET 请求: 模式=\"%s\" 来自 %s:%d",
+    UTILITIES_LOG_WARN("[redis] CONFIG GET: pattern=\"%s\" from %s:%d",
                        cmd->argv[2], remote_ip, remote_port);
   }
   redis_send_str(fd, REDIS_FAKE_CONFIG);
 }
 
-static void redis_handle_config_set(int fd, const redis_command_t *cmd,
+static void redis_handle_config_set(hd_socket_t fd, const redis_command_t *cmd,
                                     const char *remote_ip, int remote_port) {
   if (cmd->argc >= 4) {
     UTILITIES_LOG_WARN(
-        "[Redis蜜罐] CONFIG SET 攻击检测: 键=\"%s\" 值=\"%s\" 来自 %s:%d",
+        "[redis] CONFIG SET attempt: key=\"%s\" value=\"%s\" from %s:%d",
         cmd->argv[2], cmd->argv[3], remote_ip, remote_port);
   } else if (cmd->argc >= 3) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] CONFIG SET 攻击检测: 键=\"%s\" 来自 %s:%d",
+    UTILITIES_LOG_WARN("[redis] CONFIG SET attempt: key=\"%s\" from %s:%d",
                        cmd->argv[2], remote_ip, remote_port);
   }
   redis_send_str(fd, "+OK\r\n");
@@ -272,7 +265,7 @@ static void redis_handle_config_set(int fd, const redis_command_t *cmd,
 /**
  * 处理单条 Redis 命令，返回 0 表示继续，返回 1 表示关闭连接
  */
-static int redis_dispatch_command(int fd, const redis_command_t *cmd,
+static int redis_dispatch_command(hd_socket_t fd, const redis_command_t *cmd,
                                   const char *remote_ip, int remote_port,
                                   const char *session_id) {
   if (cmd->argc <= 0)
@@ -295,7 +288,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   }
   full_cmd[offset] = '\0';
 
-  UTILITIES_LOG_WARN("[Redis蜜罐] 收到命令: \"%s\" 来自 %s:%d", full_cmd,
+  UTILITIES_LOG_WARN("[redis] command: \"%s\" from %s:%d", full_cmd,
                      remote_ip, remote_port);
 
   audit_record_command(&g_audit, REDIS_PROTOCOL, remote_ip, remote_port,
@@ -344,10 +337,10 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   /* SET */
   if (strcmp(upper_cmd, "SET") == 0) {
     if (cmd->argc >= 3) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] SET 操作: 键=\"%s\" 值=\"%s\" 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] SET: key=\"%s\" value=\"%s\" from %s:%d",
                          cmd->argv[1], cmd->argv[2], remote_ip, remote_port);
     } else if (cmd->argc >= 2) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] SET 操作: 键=\"%s\" 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] SET: key=\"%s\" from %s:%d",
                          cmd->argv[1], remote_ip, remote_port);
     }
     redis_send_str(fd, "+OK\r\n");
@@ -363,7 +356,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   /* KEYS */
   if (strcmp(upper_cmd, "KEYS") == 0) {
     if (cmd->argc >= 2) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] KEYS 扫描: 模式=\"%s\" 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] KEYS scan: pattern=\"%s\" from %s:%d",
                          cmd->argv[1], remote_ip, remote_port);
     }
     redis_send_str(fd, REDIS_FAKE_KEYS);
@@ -373,7 +366,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   /* AUTH */
   if (strcmp(upper_cmd, "AUTH") == 0) {
     if (cmd->argc >= 2) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] AUTH 尝试: 密码=\"%s\" 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] AUTH attempt: pass=\"%s\" from %s:%d",
                          cmd->argv[1], remote_ip, remote_port);
       audit_record_auth(&g_audit, REDIS_PROTOCOL, remote_ip, remote_port,
                         session_id, "", cmd->argv[1], 0);
@@ -387,11 +380,11 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   if (strcmp(upper_cmd, "SLAVEOF") == 0 ||
       strcmp(upper_cmd, "REPLICAOF") == 0) {
     if (cmd->argc >= 3) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] 主从复制攻击检测: %s %s %s 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] replication attempt: %s %s %s from %s:%d",
                          upper_cmd, cmd->argv[1], cmd->argv[2], remote_ip,
                          remote_port);
     } else {
-      UTILITIES_LOG_WARN("[Redis蜜罐] 主从复制攻击检测: %s 来自 %s:%d",
+      UTILITIES_LOG_WARN("[redis] replication attempt: %s from %s:%d",
                          upper_cmd, remote_ip, remote_port);
     }
     redis_send_str(fd, "+OK\r\n");
@@ -402,7 +395,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   if (strcmp(upper_cmd, "EVAL") == 0 || strcmp(upper_cmd, "EVALSHA") == 0) {
     if (cmd->argc >= 2) {
       UTILITIES_LOG_WARN(
-          "[Redis蜜罐] Lua 脚本执行尝试: 脚本=\"%.256s\" 来自 %s:%d",
+          "[redis] Lua execution attempt: script=\"%.256s\" from %s:%d",
           cmd->argv[1], remote_ip, remote_port);
     }
     redis_send_str(fd, "-NOSCRIPT No matching script. "
@@ -412,7 +405,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
 
   /* FLUSHALL / FLUSHDB */
   if (strcmp(upper_cmd, "FLUSHALL") == 0 || strcmp(upper_cmd, "FLUSHDB") == 0) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] 破坏性命令: %s 来自 %s:%d", upper_cmd,
+    UTILITIES_LOG_WARN("[redis] destructive command: %s from %s:%d", upper_cmd,
                        remote_ip, remote_port);
     redis_send_str(fd, "+OK\r\n");
     return 0;
@@ -421,7 +414,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   /* DEL / UNLINK */
   if (strcmp(upper_cmd, "DEL") == 0 || strcmp(upper_cmd, "UNLINK") == 0) {
     if (cmd->argc >= 2) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] 删除键: \"%s\" 来自 %s:%d", cmd->argv[1],
+      UTILITIES_LOG_WARN("[redis] DEL: \"%s\" from %s:%d", cmd->argv[1],
                          remote_ip, remote_port);
     }
     redis_send_str(fd, ":0\r\n");
@@ -501,7 +494,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   /* SAVE / BGSAVE / BGREWRITEAOF */
   if (strcmp(upper_cmd, "SAVE") == 0 || strcmp(upper_cmd, "BGSAVE") == 0 ||
       strcmp(upper_cmd, "BGREWRITEAOF") == 0) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] 持久化命令: %s 来自 %s:%d", upper_cmd,
+    UTILITIES_LOG_WARN("[redis] persistence command: %s from %s:%d", upper_cmd,
                        remote_ip, remote_port);
     redis_send_str(fd, "+OK\r\n");
     return 0;
@@ -509,7 +502,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
 
   /* SHUTDOWN */
   if (strcmp(upper_cmd, "SHUTDOWN") == 0) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] 关闭服务器尝试: SHUTDOWN 来自 %s:%d",
+    UTILITIES_LOG_WARN("[redis] shutdown attempt: SHUTDOWN from %s:%d",
                        remote_ip, remote_port);
     redis_send_str(fd, "+OK\r\n");
     return 1;
@@ -519,7 +512,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   if (strcmp(upper_cmd, "MODULE") == 0) {
     if (cmd->argc >= 3) {
       UTILITIES_LOG_WARN(
-          "[Redis蜜罐] 模块加载攻击检测: MODULE %s %s 来自 %s:%d", cmd->argv[1],
+          "[redis] module load attempt: MODULE %s %s from %s:%d", cmd->argv[1],
           cmd->argv[2], remote_ip, remote_port);
     }
     redis_send_str(
@@ -529,7 +522,7 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
 
   /* DEBUG */
   if (strcmp(upper_cmd, "DEBUG") == 0) {
-    UTILITIES_LOG_WARN("[Redis蜜罐] DEBUG 命令尝试 来自 %s:%d", remote_ip,
+    UTILITIES_LOG_WARN("[redis] DEBUG command from %s:%d", remote_ip,
                        remote_port);
     redis_send_str(fd, "-ERR DEBUG command not allowed\r\n");
     return 0;
@@ -545,11 +538,12 @@ static int redis_dispatch_command(int fd, const redis_command_t *cmd,
   char err_resp[512];
   snprintf(
       err_resp, sizeof(err_resp),
-      "-ERR unknown command '%s', with args beginning with: ", cmd->argv[0]);
+      "-ERR unknown command '%.256s', with args beginning with: ",
+      cmd->argv[0]);
 
   for (int i = 1; i < cmd->argc && i <= 3; i++) {
     size_t cur_len = strlen(err_resp);
-    snprintf(err_resp + cur_len, sizeof(err_resp) - cur_len, "'%s' ",
+    snprintf(err_resp + cur_len, sizeof(err_resp) - cur_len, "'%.64s' ",
              cmd->argv[i]);
   }
 
@@ -572,30 +566,30 @@ void run_redis_service(connection_t *conn) {
   char session_id[AUDIT_MAX_SESSION_ID_LEN];
   redis_generate_session_id(session_id, sizeof(session_id));
 
-  UTILITIES_LOG_INFO("[Redis蜜罐] 新连接建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[redis] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port,
                      conn->socket_file_descriptor);
 
   audit_record_connection(&g_audit, REDIS_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
 
-  int fd = conn->socket_file_descriptor;
+  hd_socket_t fd = conn->socket_file_descriptor;
   char recv_buf[REDIS_RECV_BUFFER_SIZE];
   size_t buf_used = 0;
   int running = 1;
 
   while (running) {
     if (buf_used >= sizeof(recv_buf) - 1) {
-      UTILITIES_LOG_WARN("[Redis蜜罐] 接收缓冲区溢出，重置: %s:%d",
+      UTILITIES_LOG_WARN("[redis] receive buffer overflow, reset: %s:%d",
                          conn->remote_ip, conn->remote_port);
       buf_used = 0;
     }
 
-    ssize_t n =
-        recv(fd, recv_buf + buf_used, sizeof(recv_buf) - 1 - buf_used, 0);
+    hd_ssize_t n =
+        hd_recv(fd, recv_buf + buf_used, sizeof(recv_buf) - 1 - buf_used);
     if (n <= 0) {
       if (n < 0) {
-        UTILITIES_LOG_DEBUG("[Redis蜜罐] 接收数据失败: %s:%d", conn->remote_ip,
+        UTILITIES_LOG_DEBUG("[redis] receive failed: %s:%d", conn->remote_ip,
                             conn->remote_port);
       }
       break;
@@ -638,10 +632,9 @@ void run_redis_service(connection_t *conn) {
     }
   }
 
-  UTILITIES_LOG_INFO("[Redis蜜罐] 会话已关闭: %s:%d", conn->remote_ip,
+  UTILITIES_LOG_INFO("[redis] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 
   audit_record_disconnect(&g_audit, REDIS_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
-  close(conn->socket_file_descriptor);
 }

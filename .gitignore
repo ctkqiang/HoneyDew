@@ -1,5 +1,5 @@
 # Build output
-蜜罐
+honeydew
 *.o
 *.obj
 *.exe
@@ -17,8 +17,11 @@
 *.dSYM
 *.pdb
 
-# Logs
+# Runtime data
 *.log
+logs/
+audit_logs/
+canary.token
 
 # Temporary files
 *.tmp
@@ -60,6 +63,7 @@ external/
 
 # CMake build artifacts
 build/
+build-*/
 cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
@@ -82,3 +86,7 @@ vgcore.*
 valgrind-out.txt
 callgrind.out.*
 massif.out.*
+
+# Python
+__pycache__/
+*.pyc

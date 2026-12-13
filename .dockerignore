@@ -1,0 +1,10 @@
+.git
+build
+build-*
+logs
+keys
+audit_logs
+*.o
+*.obj
+*.exe
+.DS_Store

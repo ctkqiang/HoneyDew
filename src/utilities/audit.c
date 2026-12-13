@@ -1,328 +1,340 @@
-#include "../../include/audit.h"
-#include "../../include/logger.h"
+/* SPDX-License-Identifier: MIT */
+#include "../include/audit.h"
+#include "../include/alerts.h"
+#include "../include/dispatcher.h"
+#include "../include/json.h"
+#include "../include/logger.h"
+#include "../include/platform.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
-#ifdef __APPLE__
-#include <stdlib.h>
-#define getrandom(buf, len, flags) \
-  (arc4random_buf(buf, len), (len))
-#define GRND_RANDOM 0
+#if defined(_WIN32)
+#include <io.h>
 #else
-#include <sys/random.h>
+#include <unistd.h>
 #endif
 
 audit_trail_t g_audit;
 
-static const char *audit_event_type_str(audit_event_type type) {
+const char *audit_event_name(audit_event_type type) {
   switch (type) {
   case AUDIT_EVENT_CONNECTION:
-    return "连接建立";
+    return "connection";
   case AUDIT_EVENT_DISCONNECTION:
-    return "连接断开";
+    return "disconnection";
   case AUDIT_EVENT_AUTH_ATTEMPT:
-    return "认证尝试";
+    return "auth_attempt";
   case AUDIT_EVENT_AUTH_SUCCESS:
-    return "认证成功";
+    return "auth_success";
   case AUDIT_EVENT_AUTH_FAILURE:
-    return "认证失败";
+    return "auth_failure";
   case AUDIT_EVENT_COMMAND:
-    return "命令执行";
+    return "command";
   case AUDIT_EVENT_FILE_ACCESS:
-    return "文件访问";
+    return "file_access";
   case AUDIT_EVENT_FILE_MODIFY:
-    return "文件修改";
+    return "file_modify";
   case AUDIT_EVENT_DATA_EXFIL:
-    return "数据外泄";
+    return "data_exfil";
   case AUDIT_EVENT_SCAN_PROBE:
-    return "扫描探测";
+    return "scan_probe";
   case AUDIT_EVENT_EXPLOIT_ATTEMPT:
-    return "漏洞利用";
+    return "exploit_attempt";
   case AUDIT_EVENT_PROTOCOL_ERROR:
-    return "协议错误";
+    return "protocol_error";
+  case AUDIT_EVENT_CANARY:
+    return "canary";
   default:
-    return "未知事件";
+    return "unknown";
   }
 }
 
-static const char *audit_severity_str(audit_severity sev) {
-  switch (sev) {
+const char *audit_severity_name(audit_severity severity) {
+  switch (severity) {
   case AUDIT_SEVERITY_LOW:
-    return "低";
+    return "low";
   case AUDIT_SEVERITY_MEDIUM:
-    return "中";
+    return "medium";
   case AUDIT_SEVERITY_HIGH:
-    return "高";
+    return "high";
   case AUDIT_SEVERITY_CRITICAL:
-    return "严重";
+    return "critical";
   default:
-    return "未知";
+    return "low";
   }
 }
 
-static const char *protocol_name(int proto) {
-  switch (proto) {
-  case 1:
-    return "HTTP";
-  case 2:
-    return "HTTPS";
-  case 3:
-    return "FTP";
-  case 4:
-    return "FTPS";
-  case 5:
-    return "SSH";
-  case 6:
-    return "TELNET";
-  case 7:
-    return "SMTP";
-  case 8:
-    return "POP3";
-  case 9:
-    return "IMAP";
-  case 10:
-    return "DNS";
-  case 11:
-    return "MYSQL";
-  case 12:
-    return "POSTGRESQL";
-  case 13:
-    return "REDIS";
-  case 14:
-    return "QUESTDB";
-  default:
-    return "UNKNOWN";
+static int ensure_audit_directory(const char *directory) {
+  if (!directory || directory[0] == '\0') {
+    directory = "logs/audit";
   }
-}
-
-static int ensure_audit_dir(void) {
-  struct stat st;
-  if (stat(AUDIT_LOG_DIR, &st) == 0 && S_ISDIR(st.st_mode)) {
-    return 0;
-  }
-  if (mkdir(AUDIT_LOG_DIR, 0700) != 0) {
-    UTILITIES_LOG_ERROR("[审计] 无法创建审计日志目录: %s", strerror(errno));
+  if (hd_mkdir_p(directory) != 0) {
+    UTILITIES_LOG_ERROR("cannot create audit directory: %s", directory);
     return -1;
   }
   return 0;
 }
 
-static int rotate_log_file(audit_trail_t *trail) {
+static int open_audit_file(audit_trail_t *trail) {
   time_t now = time(NULL);
-  struct tm tm_info;
-  localtime_r(&now, &tm_info);
+  struct tm local_time;
+  char path[1280];
 
-  char new_path[512];
-  snprintf(new_path, sizeof(new_path), "%s/audit_%04d%02d%02d_%02d%02d%02d.log",
-           AUDIT_LOG_DIR, tm_info.tm_year + 1900, tm_info.tm_mon + 1,
-           tm_info.tm_mday, tm_info.tm_hour, tm_info.tm_min, tm_info.tm_sec);
+  if (!hd_localtime_r(&now, &local_time)) {
+    return -1;
+  }
+
+  snprintf(path, sizeof(path), "%s/audit-%04d%02d%02d.jsonl", trail->directory,
+           local_time.tm_year + 1900, local_time.tm_mon + 1,
+           local_time.tm_mday);
 
   if (trail->current_log_file &&
-      strcmp(trail->current_log_path, new_path) == 0) {
+      strcmp(trail->current_log_path, path) == 0) {
     return 0;
   }
 
   if (trail->current_log_file) {
+    fflush(trail->current_log_file);
     fclose(trail->current_log_file);
     trail->current_log_file = NULL;
   }
 
-  int fd = open(new_path, O_CREAT | O_WRONLY | O_APPEND, 0600);
-  if (fd < 0) {
-    UTILITIES_LOG_ERROR("[审计] 无法创建审计日志文件: %s (%s)", new_path,
-                        strerror(errno));
+#if defined(_WIN32)
+  trail->current_log_file = fopen(path, "a");
+#else
+  int descriptor = open(path, O_CREAT | O_WRONLY | O_APPEND, 0600);
+  if (descriptor < 0) {
+    UTILITIES_LOG_ERROR("cannot open audit file %s: %s", path, strerror(errno));
     return -1;
   }
-
-  trail->current_log_file = fdopen(fd, "a");
+  trail->current_log_file = fdopen(descriptor, "a");
   if (!trail->current_log_file) {
-    close(fd);
-    UTILITIES_LOG_ERROR("[审计] 无法打开审计日志文件流: %s (%s)", new_path,
-                        strerror(errno));
+    close(descriptor);
     return -1;
   }
+#endif
 
-  strncpy(trail->current_log_path, new_path, sizeof(trail->current_log_path) - 1);
-  UTILITIES_LOG_INFO("[审计] 审计日志文件已打开: %s (权限=0600)", new_path);
+  snprintf(trail->current_log_path, sizeof(trail->current_log_path), "%s", path);
   return 0;
 }
 
-static void write_record(audit_trail_t *trail, const audit_record_t *rec) {
-  if (!trail->current_log_file) {
-    if (rotate_log_file(trail) != 0)
-      return;
+static size_t write_json_record(audit_trail_t *trail,
+                                const audit_record_t *record) {
+  if (!trail->file_enabled) {
+    return 0;
+  }
+  char escaped_details[AUDIT_MAX_DETAIL_LEN * 2];
+  char escaped_user[AUDIT_MAX_USER_LEN * 2];
+  char timestamp[64];
+  char protocol_text[32];
+
+  if (!trail->current_log_file && open_audit_file(trail) != 0) {
+    return 0;
   }
 
-  char time_buf[64];
-  struct tm tm_info;
-  localtime_r(&rec->timestamp, &tm_info);
-  strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S", &tm_info);
+  hd_format_iso8601(record->timestamp_ms, timestamp, sizeof(timestamp));
+  json_escape(record->details, escaped_details, sizeof(escaped_details));
+  json_escape(record->username, escaped_user, sizeof(escaped_user));
+  json_escape(protocol_display_name((protocol_type)record->protocol),
+              protocol_text, sizeof(protocol_text));
 
-  fprintf(trail->current_log_file,
-          "[%s] SEQ=%llu 严重性=%s 协议=%s 事件=%s "
-          "来源=%s:%d 会话=%s 用户=%s 详情=%s\n",
-          time_buf, (unsigned long long)rec->sequence_number,
-          audit_severity_str(rec->severity), protocol_name(rec->protocol),
-          audit_event_type_str(rec->event_type), rec->source_ip,
-          rec->source_port, rec->session_id,
-          rec->username[0] ? rec->username : "-", rec->details);
-
+  int written = fprintf(
+      trail->current_log_file,
+      "{\"ts\":\"%s\",\"seq\":%llu,\"event\":\"%s\",\"severity\":\"%s\","
+      "\"protocol\":\"%s\",\"src_ip\":\"%s\",\"src_port\":%d,"
+      "\"session\":\"%s\",\"user\":\"%s\",\"detail\":\"%s\"}\n",
+      timestamp, (unsigned long long)record->sequence_number,
+      audit_event_name(record->event_type), audit_severity_name(record->severity),
+      protocol_text, record->source_ip, record->source_port,
+      record->session_id, escaped_user, escaped_details);
+  if (written <= 0) {
+    return 0;
+  }
   fflush(trail->current_log_file);
+  return (size_t)written;
 }
 
-static void *flush_thread_func(void *arg) {
-  audit_trail_t *trail = (audit_trail_t *)arg;
-
-  while (trail->running) {
-    pthread_mutex_lock(&trail->mutex);
-
-    while (trail->count == 0 && trail->running) {
-      struct timespec ts;
-      clock_gettime(CLOCK_REALTIME, &ts);
-      ts.tv_sec += 1;
-      pthread_cond_timedwait(&trail->flush_cond, &trail->mutex, &ts);
-    }
-
-    while (trail->count > 0) {
-      size_t idx = (trail->head - trail->count) % trail->capacity;
-      audit_record_t *rec = &trail->ring_buffer[idx];
-      write_record(trail, rec);
-      trail->count--;
-    }
-
-    pthread_mutex_unlock(&trail->mutex);
-  }
-
-  pthread_mutex_lock(&trail->mutex);
+static void flush_pending(audit_trail_t *trail) {
   while (trail->count > 0) {
-    size_t idx = (trail->head - trail->count) % trail->capacity;
-    audit_record_t *rec = &trail->ring_buffer[idx];
-    write_record(trail, rec);
+    size_t index = (trail->head + trail->capacity - trail->count) %
+                   trail->capacity;
+    audit_record_t *record = &trail->ring_buffer[index];
+    write_json_record(trail, record);
+    alerts_publish(record);
     trail->count--;
   }
-  pthread_mutex_unlock(&trail->mutex);
+}
 
+static void *audit_flush_thread(void *argument) {
+  audit_trail_t *trail = (audit_trail_t *)argument;
+
+  for (;;) {
+    hd_mutex_lock(&trail->mutex);
+    if (trail->count == 0 && trail->running) {
+      hd_cond_wait(&trail->flush_cond, &trail->mutex, 1000);
+    }
+    if (!trail->running && trail->count == 0) {
+      hd_mutex_unlock(&trail->mutex);
+      break;
+    }
+    flush_pending(trail);
+    hd_mutex_unlock(&trail->mutex);
+  }
   return NULL;
 }
 
-int audit_init(audit_trail_t *trail) {
+int audit_init(audit_trail_t *trail, const char *directory, int file_enabled,
+               int capture_credentials, const char *device_name) {
   memset(trail, 0, sizeof(*trail));
+  snprintf(trail->directory, sizeof(trail->directory), "%s",
+           directory && directory[0] ? directory : "logs/audit");
+  trail->file_enabled = file_enabled;
+  trail->capture_credentials = capture_credentials;
+  snprintf(trail->device_name, sizeof(trail->device_name), "%s",
+           device_name ? device_name : "honeydew");
 
-  if (ensure_audit_dir() != 0)
+  if (!trail->capture_credentials) {
+    UTILITIES_LOG_WARN("credential capture is disabled; passwords are masked");
+  }
+
+  if (ensure_audit_directory(trail->directory) != 0) {
     return -1;
+  }
 
   trail->capacity = AUDIT_RING_BUFFER_SIZE;
   trail->ring_buffer = calloc(trail->capacity, sizeof(audit_record_t));
   if (!trail->ring_buffer) {
-    UTILITIES_LOG_ERROR("[审计] 内存分配失败");
+    UTILITIES_LOG_ERROR("audit ring buffer allocation failed");
     return -1;
   }
 
-  trail->head = 0;
-  trail->count = 0;
   trail->next_sequence = 1;
   trail->running = 1;
-  trail->total_records = 0;
-  trail->dropped_records = 0;
-  trail->current_log_file = NULL;
-  trail->current_log_path[0] = '\0';
 
-  pthread_mutex_init(&trail->mutex, NULL);
-  pthread_cond_init(&trail->flush_cond, NULL);
-
-  if (rotate_log_file(trail) != 0) {
+  if (hd_mutex_init(&trail->mutex) != 0) {
+    free(trail->ring_buffer);
+    return -1;
+  }
+  if (hd_cond_init(&trail->flush_cond) != 0) {
+    hd_mutex_destroy(&trail->mutex);
     free(trail->ring_buffer);
     return -1;
   }
 
-  if (pthread_create(&trail->flush_thread, NULL, flush_thread_func, trail) !=
-      0) {
-    UTILITIES_LOG_ERROR("[审计] 无法创建刷写线程");
-    fclose(trail->current_log_file);
+  if (file_enabled && open_audit_file(trail) != 0) {
+    hd_cond_destroy(&trail->flush_cond);
+    hd_mutex_destroy(&trail->mutex);
     free(trail->ring_buffer);
     return -1;
   }
 
-  UTILITIES_LOG_INFO("[审计] 审计追踪系统已启动 (缓冲区=%zu 条记录)",
-                     trail->capacity);
+  if (hd_thread_create(&trail->flush_thread, audit_flush_thread, trail) != 0) {
+    UTILITIES_LOG_ERROR("cannot start audit flush thread");
+    if (trail->current_log_file) {
+      fclose(trail->current_log_file);
+    }
+    hd_cond_destroy(&trail->flush_cond);
+    hd_mutex_destroy(&trail->mutex);
+    free(trail->ring_buffer);
+    return -1;
+  }
+
+  UTILITIES_LOG_INFO("audit trail started: %s (%zu slots, file=%s)",
+                     trail->directory, trail->capacity,
+                     file_enabled ? "on" : "off");
   return 0;
 }
 
 void audit_shutdown(audit_trail_t *trail) {
-  pthread_mutex_lock(&trail->mutex);
-  trail->running = 0;
-  pthread_cond_signal(&trail->flush_cond);
-  pthread_mutex_unlock(&trail->mutex);
+  if (!trail || !trail->ring_buffer) {
+    return;
+  }
 
-  pthread_join(trail->flush_thread, NULL);
+  hd_mutex_lock(&trail->mutex);
+  trail->running = 0;
+  hd_cond_signal(&trail->flush_cond);
+  hd_mutex_unlock(&trail->mutex);
+
+  hd_thread_join(trail->flush_thread);
 
   if (trail->current_log_file) {
+    fflush(trail->current_log_file);
     fclose(trail->current_log_file);
     trail->current_log_file = NULL;
   }
 
-  UTILITIES_LOG_INFO("[审计] 审计追踪系统已关闭 (总记录=%zu, 丢弃=%zu)",
+  UTILITIES_LOG_INFO("audit trail stopped (records=%zu dropped=%zu)",
                      trail->total_records, trail->dropped_records);
 
-  free(trail->ring_buffer);
-  pthread_mutex_destroy(&trail->mutex);
-  pthread_cond_destroy(&trail->flush_cond);
+  /* The ring buffer and its lock intentionally stay allocated until process
+     exit. Detached connection handlers may still call audit_record_event()
+     during shutdown; freeing here would turn a slow client into a
+     use-after-free. */
+  trail->running = 0;
 }
 
 void audit_record_event(audit_trail_t *trail, audit_event_type type,
                         audit_severity severity, int protocol,
                         const char *source_ip, int source_port,
                         const char *session_id, const char *username,
-                        const char *details_fmt, ...) {
-  pthread_mutex_lock(&trail->mutex);
-
-  if (trail->count >= trail->capacity) {
-    trail->dropped_records++;
-    pthread_mutex_unlock(&trail->mutex);
+                        const char *details_format, ...) {
+  if (!trail || !trail->ring_buffer) {
     return;
   }
 
-  audit_record_t *rec = &trail->ring_buffer[trail->head];
-  rec->timestamp = time(NULL);
-  rec->sequence_number = trail->next_sequence++;
-  rec->event_type = type;
-  rec->severity = severity;
-  rec->protocol = protocol;
-  rec->source_port = source_port;
+  hd_mutex_lock(&trail->mutex);
 
-  strncpy(rec->source_ip, source_ip ? source_ip : "unknown",
-          AUDIT_MAX_IP_LEN - 1);
-  strncpy(rec->session_id, session_id ? session_id : "-",
-          AUDIT_MAX_SESSION_ID_LEN - 1);
-  strncpy(rec->username, username ? username : "",
-          AUDIT_MAX_USER_LEN - 1);
+  if (trail->count >= trail->capacity) {
+    trail->dropped_records++;
+    size_t dropped = trail->dropped_records;
+    hd_mutex_unlock(&trail->mutex);
+    if (dropped % 1000 == 0) {
+      UTILITIES_LOG_WARN("audit ring buffer full: %zu records dropped",
+                         dropped);
+    }
+    return;
+  }
 
-  va_list args;
-  va_start(args, details_fmt);
-  vsnprintf(rec->details, AUDIT_MAX_DETAIL_LEN, details_fmt, args);
-  va_end(args);
+  audit_record_t *record = &trail->ring_buffer[trail->head];
+  memset(record, 0, sizeof(*record));
+  record->timestamp_ms = hd_now_ms();
+  record->sequence_number = trail->next_sequence++;
+  record->event_type = type;
+  record->severity = severity;
+  record->protocol = protocol;
+  record->source_port = source_port;
+
+  snprintf(record->source_ip, sizeof(record->source_ip), "%s",
+           source_ip ? source_ip : "unknown");
+  snprintf(record->session_id, sizeof(record->session_id), "%s",
+           session_id ? session_id : "-");
+  snprintf(record->username, sizeof(record->username), "%s",
+           username ? username : "");
+
+  va_list arguments;
+  va_start(arguments, details_format);
+  vsnprintf(record->details, sizeof(record->details), details_format, arguments);
+  va_end(arguments);
 
   trail->head = (trail->head + 1) % trail->capacity;
   trail->count++;
   trail->total_records++;
 
-  pthread_cond_signal(&trail->flush_cond);
-  pthread_mutex_unlock(&trail->mutex);
+  hd_cond_signal(&trail->flush_cond);
+  hd_mutex_unlock(&trail->mutex);
 }
 
 void audit_record_connection(audit_trail_t *trail, int protocol,
                              const char *ip, int port,
                              const char *session_id) {
   audit_record_event(trail, AUDIT_EVENT_CONNECTION, AUDIT_SEVERITY_LOW,
-                     protocol, ip, port, session_id, NULL,
-                     "新连接建立");
+                     protocol, ip, port, session_id, NULL, "connection");
 }
 
 void audit_record_auth(audit_trail_t *trail, int protocol, const char *ip,
@@ -330,74 +342,93 @@ void audit_record_auth(audit_trail_t *trail, int protocol, const char *ip,
                        const char *password, int success) {
   audit_event_type type =
       success ? AUDIT_EVENT_AUTH_SUCCESS : AUDIT_EVENT_AUTH_FAILURE;
-  audit_severity sev = success ? AUDIT_SEVERITY_HIGH : AUDIT_SEVERITY_MEDIUM;
+  audit_severity severity =
+      success ? AUDIT_SEVERITY_HIGH : AUDIT_SEVERITY_MEDIUM;
 
-  audit_record_event(trail, type, sev, protocol, ip, port, session_id,
-                     username, "密码=\"%s\"", password ? password : "(空)");
+  if (trail->capture_credentials) {
+    audit_record_event(trail, type, severity, protocol, ip, port, session_id,
+                       username, "password=\"%s\"",
+                       password ? password : "");
+  } else {
+    audit_record_event(trail, type, severity, protocol, ip, port, session_id,
+                       username, "password=<redacted>");
+  }
 }
 
 void audit_record_command(audit_trail_t *trail, int protocol, const char *ip,
                           int port, const char *session_id,
                           const char *command) {
+  const char *safe_command = command ? command : "";
+  char redacted[256];
+
+  if (trail && !trail->capture_credentials && command) {
+    int sensitive = 0;
+    if ((protocol == FTP_PROTOCOL || protocol == POP3_PROTOCOL) &&
+        hd_strncasecmp(command, "PASS ", 5) == 0) {
+      sensitive = 1;
+    } else if (protocol == IMAP_PROTOCOL &&
+               (strstr(command, " LOGIN ") || strstr(command, " AUTHENTICATE "))) {
+      sensitive = 1;
+    } else if (protocol == SMTP_PROTOCOL &&
+               (hd_strncasecmp(command, "AUTH ", 5) == 0)) {
+      sensitive = 1;
+    }
+    if (sensitive) {
+      snprintf(redacted, sizeof(redacted), "%s <redacted>",
+               protocol == FTP_PROTOCOL || protocol == POP3_PROTOCOL
+                   ? "PASS"
+                   : (protocol == IMAP_PROTOCOL ? "LOGIN" : "AUTH"));
+      safe_command = redacted;
+    }
+  }
+
   audit_record_event(trail, AUDIT_EVENT_COMMAND, AUDIT_SEVERITY_HIGH, protocol,
-                     ip, port, session_id, NULL, "命令=\"%s\"", command);
+                     ip, port, session_id, NULL, "command=\"%s\"",
+                     safe_command);
 }
 
 void audit_record_disconnect(audit_trail_t *trail, int protocol,
                              const char *ip, int port,
                              const char *session_id) {
   audit_record_event(trail, AUDIT_EVENT_DISCONNECTION, AUDIT_SEVERITY_LOW,
-                     protocol, ip, port, session_id, NULL, "连接断开");
+                     protocol, ip, port, session_id, NULL, "connection closed");
 }
 
-void audit_generate_session_id(char *buf, size_t buf_len) {
-  if (!buf || buf_len < 37) {
+void audit_record_canary(audit_trail_t *trail, int protocol, const char *ip,
+                         int port, const char *session_id, const char *token,
+                         const char *context) {
+  audit_record_event(trail, AUDIT_EVENT_CANARY, AUDIT_SEVERITY_CRITICAL,
+                     protocol, ip, port, session_id, NULL,
+                     "canary token %s triggered: %s", token ? token : "",
+                     context ? context : "");
+}
+
+void audit_generate_session_id(char *buffer, size_t buffer_len) {
+  unsigned char random_bytes[16];
+  if (!buffer || buffer_len < 37) {
+    if (buffer && buffer_len) {
+      buffer[0] = '\0';
+    }
     return;
   }
 
-  unsigned char uuid[16];
-  if (getrandom(uuid, sizeof(uuid), GRND_RANDOM) != sizeof(uuid)) {
-    unsigned int seed = (unsigned int)(time(NULL) ^ getpid());
-    for (size_t i = 0; i < sizeof(uuid); i++) {
-      uuid[i] = (unsigned char)((seed * 1103515245 + 12345) >> 16);
-      seed = (unsigned int)(uuid[i] ^ (time(NULL) + i));
+  if (hd_random_bytes(random_bytes, sizeof(random_bytes)) != 0) {
+    int64_t seed = hd_now_ms() ^ (int64_t)hd_getpid();
+    for (size_t i = 0; i < sizeof(random_bytes); i++) {
+      seed = seed * 6364136223846793005LL + 1442695040888963407LL;
+      random_bytes[i] = (unsigned char)(seed >> 33);
     }
   }
 
-  uuid[6] = (uuid[6] & 0x0F) | 0x40;
-  uuid[8] = (uuid[8] & 0x3F) | 0x80;
+  random_bytes[6] = (unsigned char)((random_bytes[6] & 0x0F) | 0x40);
+  random_bytes[8] = (unsigned char)((random_bytes[8] & 0x3F) | 0x80);
 
-  const char *hex = "0123456789abcdef";
-  size_t pos = 0;
-
-  for (size_t i = 0; i < 4 && pos < buf_len - 1; i++) {
-    buf[pos++] = hex[(uuid[i] >> 4) & 0x0F];
-    buf[pos++] = hex[uuid[i] & 0x0F];
-  }
-  if (pos < buf_len - 1) buf[pos++] = '-';
-
-  for (size_t i = 4; i < 6 && pos < buf_len - 1; i++) {
-    buf[pos++] = hex[(uuid[i] >> 4) & 0x0F];
-    buf[pos++] = hex[uuid[i] & 0x0F];
-  }
-  if (pos < buf_len - 1) buf[pos++] = '-';
-
-  for (size_t i = 6; i < 8 && pos < buf_len - 1; i++) {
-    buf[pos++] = hex[(uuid[i] >> 4) & 0x0F];
-    buf[pos++] = hex[uuid[i] & 0x0F];
-  }
-  if (pos < buf_len - 1) buf[pos++] = '-';
-
-  for (size_t i = 8; i < 10 && pos < buf_len - 1; i++) {
-    buf[pos++] = hex[(uuid[i] >> 4) & 0x0F];
-    buf[pos++] = hex[uuid[i] & 0x0F];
-  }
-  if (pos < buf_len - 1) buf[pos++] = '-';
-
-  for (size_t i = 10; i < 16 && pos < buf_len - 1; i++) {
-    buf[pos++] = hex[(uuid[i] >> 4) & 0x0F];
-    buf[pos++] = hex[uuid[i] & 0x0F];
-  }
-
-  buf[pos] = '\0';
+  snprintf(buffer, buffer_len,
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+           "%02x%02x%02x%02x%02x%02x",
+           random_bytes[0], random_bytes[1], random_bytes[2], random_bytes[3],
+           random_bytes[4], random_bytes[5], random_bytes[6], random_bytes[7],
+           random_bytes[8], random_bytes[9], random_bytes[10], random_bytes[11],
+           random_bytes[12], random_bytes[13], random_bytes[14],
+           random_bytes[15]);
 }

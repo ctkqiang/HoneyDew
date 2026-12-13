@@ -1,36 +1,25 @@
-/**
- * 版权所有 (c) 2026 钟智强
- * 保留所有权利。
+/* SPDX-License-Identifier: MIT
  *
- * IMAP 蜜罐服务 (Dovecot)
- * 模拟 Dovecot IMAP4rev1 服务器，捕获 LOGIN 凭据。
+ * IMAP listener.
  */
-
 #include "../../include/audit.h"
 #include "../../include/config.h"
 #include "../../include/connection.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #define IMAP_RECV_BUFFER_SIZE 4096
 
-static void imap_generate_session_id(char *buf, size_t len, int fd) {
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME, &ts);
-  snprintf(buf, len, "imap_%d_%ld_%ld", fd, ts.tv_sec, ts.tv_nsec);
-}
-
-static void imap_strip_crlf(char *str) {
-  size_t n = strlen(str);
-  while (n > 0 && (str[n - 1] == '\r' || str[n - 1] == '\n'))
-    str[--n] = '\0';
+static void imap_generate_session_id(char *buf, size_t len, hd_socket_t fd) {
+  char identifier[AUDIT_MAX_SESSION_ID_LEN];
+  (void)fd;
+  audit_generate_session_id(identifier, sizeof(identifier));
+  snprintf(buf, len, "imap-%s", identifier);
 }
 
 static void imap_parse_login_args(const char *args, char *username,
@@ -81,11 +70,11 @@ static void imap_parse_login_args(const char *args, char *username,
 }
 
 void run_imap_service(connection_t *conn) {
-  char session_id[AUDIT_MAX_SESSION_ID_LEN];
+  char session_id[128];
   imap_generate_session_id(session_id, sizeof(session_id),
                            conn->socket_file_descriptor);
 
-  UTILITIES_LOG_INFO("[IMAP蜜罐] 新连接建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[imap] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port,
                      conn->socket_file_descriptor);
 
@@ -95,21 +84,15 @@ void run_imap_service(connection_t *conn) {
   const char *banner =
       "* OK [CAPABILITY IMAP4rev1 LITERAL+ SASL-IR LOGIN-REFERRALS "
       "AUTH=PLAIN] Dovecot ready.\r\n";
-  send(conn->socket_file_descriptor, banner, strlen(banner), 0);
+  hd_send(conn->socket_file_descriptor, banner, strlen(banner));
 
   char buf[IMAP_RECV_BUFFER_SIZE];
   int running = 1;
 
-  while (running) {
-    memset(buf, 0, sizeof(buf));
-    ssize_t n = recv(conn->socket_file_descriptor, buf, sizeof(buf) - 1, 0);
-    if (n <= 0)
-      break;
+  while (running &&
+         hd_recv_line(conn->socket_file_descriptor, buf, sizeof(buf)) >= 0) {
 
-    buf[n] = '\0';
-    imap_strip_crlf(buf);
-
-    UTILITIES_LOG_INFO("[IMAP蜜罐] 收到命令: \"%s\" 来自 %s:%d", buf,
+    UTILITIES_LOG_INFO("[imap] command: \"%s\" from %s:%d", buf,
                        conn->remote_ip, conn->remote_port);
 
     audit_record_command(&g_audit, IMAP_PROTOCOL, conn->remote_ip,
@@ -129,7 +112,7 @@ void run_imap_service(connection_t *conn) {
 
     char *cmd = space ? space + 1 : buf;
 
-    if (strncasecmp(cmd, "LOGIN ", 6) == 0) {
+    if (hd_strncasecmp(cmd, "LOGIN ", 6) == 0) {
       char username[256] = {0};
       char password[256] = {0};
 
@@ -137,7 +120,7 @@ void run_imap_service(connection_t *conn) {
                             sizeof(password));
 
       UTILITIES_LOG_WARN(
-          "[IMAP蜜罐] 捕获凭据: 用户=\"%s\" 密码=\"%s\" 来自 %s:%d", username,
+          "[imap] credential captured: user=\"%s\" pass=\"%s\" from %s:%d", username,
           password, conn->remote_ip, conn->remote_port);
 
       audit_record_auth(&g_audit, IMAP_PROTOCOL, conn->remote_ip,
@@ -146,65 +129,64 @@ void run_imap_service(connection_t *conn) {
       char resp[512];
       snprintf(resp, sizeof(resp),
                "%s NO [AUTHENTICATIONFAILED] Authentication failed.\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
-    } else if (strncasecmp(cmd, "CAPABILITY", 10) == 0) {
+    } else if (hd_strncasecmp(cmd, "CAPABILITY", 10) == 0) {
       char resp[512];
       snprintf(resp, sizeof(resp),
                "* CAPABILITY IMAP4rev1 LITERAL+ SASL-IR LOGIN-REFERRALS "
                "ID ENABLE IDLE AUTH=PLAIN AUTH=LOGIN STARTTLS\r\n"
                "%s OK CAPABILITY completed\r\n",
                tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
-    } else if (strncasecmp(cmd, "LOGOUT", 6) == 0) {
+    } else if (hd_strncasecmp(cmd, "LOGOUT", 6) == 0) {
       char resp[256];
       snprintf(resp, sizeof(resp),
                "* BYE Dovecot closing connection\r\n"
                "%s OK LOGOUT completed\r\n",
                tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
       running = 0;
 
-    } else if (strncasecmp(cmd, "NOOP", 4) == 0) {
+    } else if (hd_strncasecmp(cmd, "NOOP", 4) == 0) {
       char resp[128];
       snprintf(resp, sizeof(resp), "%s OK NOOP completed\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
-    } else if (strncasecmp(cmd, "STARTTLS", 8) == 0) {
+    } else if (hd_strncasecmp(cmd, "STARTTLS", 8) == 0) {
       char resp[256];
       snprintf(resp, sizeof(resp), "%s BAD TLS not available\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
-    } else if (strncasecmp(cmd, "AUTHENTICATE", 12) == 0) {
-      UTILITIES_LOG_WARN("[IMAP蜜罐] AUTHENTICATE 尝试: \"%s\" 来自 %s:%d", cmd,
+    } else if (hd_strncasecmp(cmd, "AUTHENTICATE", 12) == 0) {
+      UTILITIES_LOG_WARN("[imap] AUTHENTICATE attempt: \"%s\" from %s:%d", cmd,
                          conn->remote_ip, conn->remote_port);
       char resp[256];
       snprintf(resp, sizeof(resp),
                "%s NO [AUTHENTICATIONFAILED] Authentication failed.\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
-    } else if (strncasecmp(cmd, "SELECT", 6) == 0 ||
-               strncasecmp(cmd, "EXAMINE", 7) == 0 ||
-               strncasecmp(cmd, "LIST", 4) == 0 ||
-               strncasecmp(cmd, "FETCH", 5) == 0 ||
-               strncasecmp(cmd, "STORE", 5) == 0 ||
-               strncasecmp(cmd, "SEARCH", 6) == 0) {
+    } else if (hd_strncasecmp(cmd, "SELECT", 6) == 0 ||
+               hd_strncasecmp(cmd, "EXAMINE", 7) == 0 ||
+               hd_strncasecmp(cmd, "LIST", 4) == 0 ||
+               hd_strncasecmp(cmd, "FETCH", 5) == 0 ||
+               hd_strncasecmp(cmd, "STORE", 5) == 0 ||
+               hd_strncasecmp(cmd, "SEARCH", 6) == 0) {
       char resp[256];
       snprintf(resp, sizeof(resp), "%s BAD Not authenticated\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
 
     } else {
       char resp[256];
       snprintf(resp, sizeof(resp), "%s BAD Command not recognized\r\n", tag);
-      send(conn->socket_file_descriptor, resp, strlen(resp), 0);
+      hd_send(conn->socket_file_descriptor, resp, strlen(resp));
     }
   }
 
-  UTILITIES_LOG_INFO("[IMAP蜜罐] 会话结束: %s:%d", conn->remote_ip,
+  UTILITIES_LOG_INFO("[imap] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 
   audit_record_disconnect(&g_audit, IMAP_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
-  close(conn->socket_file_descriptor);
 }

@@ -1,0 +1,68 @@
+{
+  "device": {
+    "name": "opencanary-demo"
+  },
+  "logtype": "file",
+  "ftp": {
+    "enabled": true,
+    "port": 2121
+  },
+  "ssh": {
+    "enabled": true,
+    "port": 2222,
+    "version": "SSH-2.0-OpenSSH_7.6p1 Ubuntu-4ubuntu0.3"
+  },
+  "telnet": {
+    "enabled": false,
+    "port": 2323
+  },
+  "http": {
+    "enabled": true,
+    "port": 8080,
+    "skin": "nasLogin"
+  },
+  "https": {
+    "enabled": false,
+    "port": 443
+  },
+  "mysql": {
+    "enabled": true,
+    "port": 13306
+  },
+  "mssql": {
+    "enabled": true,
+    "port": 11433
+  },
+  "redis": {
+    "enabled": true,
+    "port": 16379
+  },
+  "smb": {
+    "enabled": false,
+    "port": 14450
+  },
+  "rdp": {
+    "enabled": false,
+    "port": 3389
+  },
+  "vnc": {
+    "enabled": false,
+    "port": 5901
+  },
+  "sip": {
+    "enabled": true,
+    "port": 15060
+  },
+  "snmp": {
+    "enabled": true,
+    "port": 11161
+  },
+  "mqtt": {
+    "enabled": false,
+    "port": 11883
+  },
+  "memcached": {
+    "enabled": false,
+    "port": 21211
+  }
+}

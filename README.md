@@ -1,1060 +1,1005 @@
 # HoneyDew
 
+> [English](README_EN.md) | **简体中文**
+
 <p align="center">
-  <img src="docs/logo.svg" alt="HoneyDew Logo" width="120" height="120">
+  <img src="docs/logo.svg" alt="HoneyDew" width="132">
 </p>
 
 <p align="center">
-  <strong>多协议高交互蜜罐系统</strong>
+  <code>HTTP</code> · <code>SSH</code> · <code>FTP</code> · <code>MySQL</code> · <code>Redis</code> · <code>SMB</code> · <code>MQTT</code> · <code>DNS</code> · <code>SIP</code> · <code>SNMP</code>
 </p>
 
 <p align="center">
-  <a href="https://c99standard.org/"><img src="https://img.shields.io/badge/语言-C-blue.svg" alt="C"></a>
-  <a href="https://www.libssh.org/"><img src="https://img.shields.io/badge/依赖-libssh-green.svg" alt="libssh"></a>
-  <a href="#支持的协议"><img src="https://img.shields.io/badge/协议-12-orange.svg" alt="协议数量"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/许可证-MIT-brightgreen.svg" alt="MIT License"></a>
+  <a href="https://github.com/ctkqiang/HoneyDew/actions/workflows/compile-cross-platform.yml"><img src="https://github.com/ctkqiang/HoneyDew/actions/workflows/compile-cross-platform.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="license"></a>
+  <img src="https://img.shields.io/badge/C-C99-00599C" alt="C99">
+  <img src="https://img.shields.io/badge/listeners-24-orange" alt="24 listeners">
 </p>
+
+`HoneyDew` 是一个用 C99 编写的多协议蜜罐与 canary 系统。它在一台主机上同时模拟
+24 个监听器（23 种协议），记录连接、凭据、命令、数据库查询、文件探测和 canary 命中，
+并以 JSONL、Syslog 或 Webhook 输出。配置可直接读取
+[OpenCanary](https://github.com/thinkst/opencanary) 的配置文件；内置的诱饵文件
+参考了 [ArtexPot](https://github.com/NebuSec/ArtexPot) 的“让攻击者主动带走 bait”
+思路，但不包含任何代码执行或反制载荷。
+
+- **一个二进制**：Windows、Ubuntu/Debian、macOS、Termux（Android arm64）均可运行。
+- **24 个监听器**：19 个 TCP 服务与 5 个 UDP 服务，覆盖 Web、远程登录、数据库、
+  文件共享、消息队列、目录服务和工控常见入口。
+- **面向生产**：JSON 配置文件、`--check-config`、优雅退出、单 IP 连接上限、
+  来源白名单、PID 文件、systemd/launchd/Windows 计划任务/Docker 部署。
+- **可接入现有平台**：JSONL 审计、Syslog（RFC 5424）、HTTP Webhook。
+- **OpenCanary 配置兼容**：把现有的 `opencanary.conf` 指给 `--config` 即可启动
+  已实现的同名服务；未实现的 `https`、`rdp` 等会明确告警而不是静默忽略。
+- **蜜罐 token**：HTTP canary URL 与 DNS canary 域名命中时产生 `critical` 事件；
+  诱饵文件（`.env`、`.git/config`、`backup.zip`、`mcp.json` 等）内含 token。
+
+> 仅可用于你拥有或已获得书面授权的网络与主机。蜜罐会记录真实凭据和攻击载荷，
+> 部署前请确认数据留存、隐私和跨境传输要求。
+
+文档结构参考 [ctkqiang/PwnCamera](https://github.com/ctkqiang/PwnCamera)。
 
 ---
 
 ## 目录
 
-- [项目概述](#项目概述)
-- [系统架构](#系统架构)
-- [支持的协议](#支持的协议)
-- [连接生命周期](#连接生命周期)
-- [有限状态机](#有限状态机)
-- [日志系统](#日志系统)
-- [审计追踪系统](#审计追踪系统)
-- [项目结构](#项目结构)
-- [编译与运行](#编译与运行)
-  - [方式一: Make 构建](#方式一-make-构建推荐开发使用)
-  - [方式二: CMake 构建](#方式二-cmake-构建推荐跨平台--生产部署)
-  - [Make 与 CMake 对比](#make-与-cmake-对比)
-- [攻击模拟指南](#攻击模拟指南)
-- [安全最佳实践](#安全最佳实践)
-- [技术实现细节](#技术实现细节)
-- [依赖项](#依赖项)
+- [快速开始](#快速开始)
+- [架构](#架构)
+- [工作原理](#工作原理)
+- [安装](#安装)
+- [命令](#命令)
+- [监听器](#监听器)
+- [配置](#配置)
+- [审计与告警](#审计与告警)
+- [OpenCanary 兼容](#opencanary-兼容)
+- [ArtexPot 风格诱饵](#artexpot-风格诱饵)
+- [运行在哪里](#运行在哪里)
+- [部署](#部署)
+- [攻击模拟](#攻击模拟)
+- [平台支持](#平台支持)
+- [安全设计](#安全设计)
+- [开发](#开发)
+- [目录结构](#目录结构)
+- [常见问题](#常见问题)
+- [支持](#支持)
 - [许可证](#许可证)
 
 ---
 
-## 项目概述
+## 快速开始
 
-HoneyDew 是一个基于 **C99** 编写的多协议高交互蜜罐系统，旨在模拟真实网络服务以捕获和分析攻击者行为。系统同时监听 **12 个常见网络协议端口**，每个协议均实现了高度仿真的服务交互逻辑，能够有效诱骗攻击者进行深度交互，从而最大化情报收集效果。
+从源码构建并启动开发配置：
 
-**核心特性：**
+```bash
+git clone https://github.com/ctkqiang/HoneyDew
+cd HoneyDew
+make build
+./build/honeydew --config config/honeydew.json
+```
 
-| 特性          | 描述                                                                            |
-| ------------- | ------------------------------------------------------------------------------- |
-| 多协议支持    | 同时模拟 12 种网络协议服务，覆盖 SSH、FTP、HTTP、数据库、邮件、DNS 等主流攻击面 |
-| 并发处理      | 基于线程池的并发连接处理模型，支持最大 100 个并发连接（可配置）                 |
-| 凭据捕获      | 完整的凭据捕获能力，记录所有认证尝试的用户名和密码                              |
-| 高交互 SSH    | 基于 libssh 实现真实的密钥交换、认证流程和伪终端交互                            |
-| 审计追踪      | 环形缓冲区审计追踪系统，异步刷写至磁盘，支持日志文件自动轮转                    |
-| 双模式日志    | 彩色终端模式和 CloudWatch JSON 结构化模式                                       |
-| 协议仿真      | MySQL 和 PostgreSQL 二进制协议级别的仿真实现                                    |
-| 高危操作检测  | Redis RESP 协议完整解析，检测 CONFIG SET、SLAVEOF 等高危操作                    |
-| DNS 攻击检测  | DNS 数据包解析，检测区域传送（AXFR）攻击                                        |
-| SMTP 凭据提取 | 支持 AUTH PLAIN 和 AUTH LOGIN 的 Base64 解码                                    |
+默认使用非特权、避开本机常见服务的开发端口（HTTP 8080、SSH 2222、
+MySQL 13306 等），不会和一台开发机上的真实 MySQL、Redis、mDNS 冲突。
+生产端口使用 `production` 配置档，见[监听器](#监听器)。
+
+验证：
+
+```bash
+curl -s http://127.0.0.1:8080/ | head
+curl -s http://127.0.0.1:8080/.env | head
+cat logs/audit/canary.token
+curl -s -o /dev/null "http://127.0.0.1:8080/canary/$(cat logs/audit/canary.token)"
+tail -f logs/audit/audit-*.jsonl
+```
+
+第一条 curl 返回管理面板；第二条返回带诱饵凭据的 `.env`；第三条读取本次部署
+的 canary token；第四条会写入一条 `canary` 级别的审计事件。
 
 ---
 
-## 系统架构
-
-HoneyDew 采用多线程架构，主进程为每个协议服务创建独立的监听线程，每个监听线程在接受新连接后创建独立的处理线程。所有连接通过会话哈希表统一管理，日志和审计系统贯穿全局。
+## 架构
 
 <p align="center">
-  <img src="docs/system_architecture.png" alt="HoneyDew 系统架构图" width="90%">
+  <img src="docs/system_architecture.png" alt="HoneyDew 架构" width="92%">
 </p>
 
-> 📁 图表源码：[system_architecture.mmd](docs/system_architecture.mmd) | 🖼️ PNG：[system_architecture.png](docs/system_architecture.png)
+主进程为每个启用的服务创建一个监听线程；TCP 连接交给独立的工作线程，
+UDP 数据报在内联处理。所有 handler 只做协议解析和固定响应，审计写入
+环形缓冲区后由刷写线程异步落盘、发送 Webhook 和 Syslog。
 
 ---
 
-## 支持的协议
+## 工作原理
 
-| 协议       | 监听端口 | 模拟服务                      | 捕获的攻击向量                                               |
-| ---------- | -------- | ----------------------------- | ------------------------------------------------------------ |
-| HTTP       | 9090     | Apache/2.4.29 + PHP/7.2.10    | HTTP 请求、路径扫描、表单提交、信息泄露探测                  |
-| SSH        | 2222     | OpenSSH 8.9p1 Ubuntu (libssh) | 密钥交换、密码暴力破解、Shell 命令执行、横向移动             |
-| FTP        | 2121     | vsFTPd 3.0.3                  | 凭据暴力破解、目录遍历、文件上传/下载、SITE 命令             |
-| Telnet     | 2323     | BusyBox v1.35.0 (Ubuntu)      | 凭据暴力破解、Shell 命令执行、恶意软件下载（wget/curl）      |
-| SMTP       | 2525     | Postfix (Ubuntu)              | AUTH PLAIN/LOGIN 凭据、邮件内容、发件人/收件人枚举           |
-| MySQL      | 3306     | MySQL 5.7.42 (二进制协议)     | 登录凭据、SQL 查询注入、COM_QUERY 命令                       |
-| Redis      | 6379     | Redis 6.2.6 (无认证)          | CONFIG SET 攻击、SLAVEOF 主从复制、Lua 脚本执行、MODULE LOAD |
-| PostgreSQL | 5432     | PostgreSQL 14.10 (MD5 认证)   | MD5 密码哈希、SSL 降级探测、启动参数                         |
-| POP3       | 1100     | Dovecot                       | USER/PASS 凭据、邮箱枚举、CAPA 探测                          |
-| IMAP       | 1430     | Dovecot IMAP4rev1             | LOGIN 凭据、AUTHENTICATE 尝试、邮箱操作                      |
-| DNS        | 5353     | TCP DNS 服务器                | 域名查询记录、区域传送（AXFR）攻击检测                       |
-| QuestDB    | 8812     | QuestDB 7.3.10 (PG 线协议)    | MD5 凭据、SQL 查询（SELECT/INSERT/CREATE/DROP）              |
+### 启动
+
+1. `main.c` 解析命令行和 JSON 配置。配置可以来自 HoneyDew 自己的格式，
+   也可以直接读取 OpenCanary 的扁平配置。
+2. 根据 `profile` 选择端口：`dev` 使用 10000 以上的开发端口，
+   `production` 使用 22/80/53/445 等标准端口。
+3. 生成或读取 `audit.dir/canary.token`。
+4. 初始化日志、来源白名单、Webhook/Syslog 告警和审计环形缓冲区。
+5. **先绑定所有监听端口，再降权**。这样非 root 进程不需要长期保留
+   root 权限；systemd 用户则通过 `CAP_NET_BIND_SERVICE` 绑定标准端口。
+6. 按当前用户权限生成 SSH 主机密钥。
+7. 每个启用的服务启动一个监听线程。
+
+### 一条攻击连接的生命周期
+
+```text
+select() 监听端口
+  -> accept()
+  -> 检查 allowlist
+  -> 检查单 IP 并发上限
+  -> 检查全局并发上限
+  -> 设置空闲超时
+  -> 创建 connection_t
+  -> 独立工作线程
+  -> 协议 handler
+  -> 写审计事件
+  -> 关闭 socket、释放限额
+```
+
+UDP 服务不创建线程：监听线程收到一个数据报后，创建临时连接对象，
+handler 处理并发送响应，然后销毁对象。
+
+### 协议层
+
+每个 handler 只实现“足够真实”的协议交互，不连接真实服务：
+
+| 服务 | 攻击者看到的 | 实际发生的事 |
+| --- | --- | --- |
+| HTTP | Apache 管理面板、`.env`、`.git`、备份包、MCP/OpenAPI 文档 | 内存中的固定响应和诱饵；记录路径、UA、凭据 |
+| SSH | Ubuntu OpenSSH banner、密码认证、假 shell | libssh 完成密钥交换；假命令回复；不执行命令 |
+| FTP | vsFTPd banner、登录、PASV/LIST | 被动数据通道返回内存目录；不读写磁盘 |
+| MySQL/MSSQL/PostgreSQL | 真实握手和认证错误 | 解析登录包，捕获用户名/口令或哈希 |
+| Redis | PONG、INFO、CONFIG SET、SLAVEOF | 解析 RESP，记录高危命令，不修改配置 |
+| DNS | A 记录、SERVFAIL、AXFR 拒绝 | 返回 `10.0.2.15`；canary 域名触发 critical |
+| SMB/VNC/SOCKS5/MQTT | 协议握手、NTLM、RFB、CONNECT、CONNACK | 捕获凭据/目标/hash，不建立代理或文件共享 |
+| SIP/SNMP/NTP/TFTP | 200 OK、SNMP 响应、NTP 时间、TFTP ERROR | 记录请求，返回固定响应，不转发 |
+
+处理器从不把客户端输入交给 shell、数据库、文件系统或另一个网络连接。
+唯一的主动出站请求是配置的 Webhook。
+
+### 审计与 canary
+
+handler 调用 `audit_record_event()` 等函数写入环形缓冲区。刷写线程每秒
+批量处理：
+
+1. 追加 JSONL 到 `audit-YYYYMMDD.jsonl`；
+2. 按级别发送 Syslog；
+3. 按级别把事件放入 Webhook 异步队列。
+
+HTTP 的 `/canary/<token>` 和 DNS 中包含 token 的查询会生成 `canary`
+级别的 `critical` 事件。诱饵文件里的 URL 也指向同一个 token，所以攻击者
+一旦“拿走”诱饵并访问它，就能形成高置信度告警。
 
 ---
 
-## 连接生命周期
+## 安装
 
-每个攻击者连接从建立到销毁的完整生命周期如下：
+### 预编译二进制
 
-<p align="center">
-  <img src="docs/connection_lifecycle.png" alt="HoneyDew 连接生命周期时序图" width="85%">
-</p>
+到 [Releases](https://github.com/ctkqiang/HoneyDew/releases) 下载对应平台的文件：
 
-> 📁 图表源码：[connection_lifecycle.mmd](docs/connection_lifecycle.mmd) | 🖼️ PNG：[connection_lifecycle.png](docs/connection_lifecycle.png)
+| 平台 | 文件 |
+| --- | --- |
+| Ubuntu / Debian x86_64 | `honeydew-linux-x86_64` |
+| macOS Apple Silicon | `honeydew-macos-arm64` |
+| Windows x86_64 | `honeydew-windows-x86_64.exe` |
+| Termux / Android arm64 | `honeydew-android-arm64` |
 
----
+Linux/macOS/Termux 下载后 `chmod +x`，放到 `PATH`。Windows 直接运行
+`honeydew.exe --check-config` 验证。
 
-## 有限状态机
+### Ubuntu / Debian
 
-HoneyDew 对 HTTP 和 SSH 协议实现了有限状态机（FSM）驱动的交互逻辑。
-
-### HTTP 状态机
-
-HTTP 蜜罐通过 FSM 控制请求处理流程，模拟一个包含管理面板登录表单和故意泄露数据库连接信息的 Apache 服务器。
-
-<p align="center">
-  <img src="docs/http_fsm.png" alt="HoneyDew HTTP 状态机图" width="70%">
-</p>
-
-> 📁 图表源码：[http_fsm.mmd](docs/http_fsm.mmd) | 🖼️ PNG：[http_fsm.png](docs/http_fsm.png)
-
-HTTP 响应中故意包含以下诱饵信息：
-
-- 服务器标识：`Apache/2.4.29 (Ubuntu)`
-- PHP 版本：`PHP/7.2.10`
-- HTML 注释中的数据库连接串：`mysql://root:root@localhost:3306/admin`
-- 管理员登录表单
-
-### SSH 状态机
-
-SSH 蜜罐基于 libssh 实现完整的 SSH 协议交互，包括真实的密钥交换（KEX）、密码认证和伪终端 Shell 会话。
-
-<p align="center">
-  <img src="docs/ssh_fsm.png" alt="HoneyDew SSH 状态机图" width="75%">
-</p>
-
-> 📁 图表源码：[ssh_fsm.mmd](docs/ssh_fsm.mmd) | 🖼️ PNG：[ssh_fsm.png](docs/ssh_fsm.png)
-
-SSH Shell 环境模拟 Ubuntu 22.04.3 LTS 系统，支持以下伪造命令响应：
-
-| 命令                   | 响应                                    |
-| ---------------------- | --------------------------------------- |
-| `whoami`               | `root`                                  |
-| `id`                   | `uid=0(root) gid=0(root)`               |
-| `uname`                | `Linux honeydew 5.15.0-91-generic`      |
-| `ls`                   | 包含 `.bash_history`、`.ssh` 等诱饵文件 |
-| `cat /etc/passwd`      | 伪造的用户列表                          |
-| `ps`                   | 伪造的进程列表                          |
-| `ifconfig` / `ip addr` | 伪造的网络接口信息                      |
-
----
-
-## 日志系统
-
-HoneyDew 的日志系统支持五个日志级别和两种输出模式，通过 `pthread_mutex` 保证线程安全。
-
-### 日志级别
-
-| 级别    | 中文标识 | 英文标识 | 终端颜色 | 用途                   |
-| ------- | -------- | -------- | -------- | ---------------------- |
-| VERBOSE | 详细     | VERBOSE  | 紫色     | 最详细的调试信息       |
-| DEBUG   | 调试     | DEBUG    | 青色     | 开发调试信息           |
-| INFO    | 信息     | INFO     | 绿色     | 常规运行信息           |
-| WARN    | 警告     | WARN     | 黄色     | 攻击行为捕获、异常情况 |
-| ERROR   | 错误     | ERROR    | 红色     | 系统错误、严重异常     |
-
-### 终端彩色模式（默认）
-
-输出到 `stderr`，带有 ANSI 颜色编码和时间戳：
-
-```
-[2026-07-07 14:23:01.234] [信息] [蜜罐] 正在启动 HoneyDew v1.0.0
-[2026-07-07 14:23:01.235] [信息] [蜜罐] 共 12 个服务待启动，最大连接数 100
-[2026-07-07 14:23:01.240] [信息] [蜜罐] 端口 9090 已启动监听
-[2026-07-07 14:23:01.241] [信息] [蜜罐] 端口 2222 已启动监听
-[2026-07-07 14:23:15.892] [警告] [SSH蜜罐] 捕获凭据: 用户="root" 密码="123456" 来自 192.168.1.100:54321
-[2026-07-07 14:23:16.001] [警告] [SSH蜜罐] 执行命令: "whoami" 来自 192.168.1.100:54321
+```bash
+sudo apt-get install -y build-essential cmake pkg-config libssh-dev
+make build
+sudo ./deploy/ubuntu/install.sh
 ```
 
-### CloudWatch JSON 模式
+安装脚本会构建并安装 systemd 单元，创建 `honeydew` 系统用户，
+数据目录为 `/var/lib/honeydew`，配置在 `/etc/honeydew/honeydew.json`。
+需要绑定 80/22 等端口时，systemd 单元已经设置
+`AmbientCapabilities=CAP_NET_BIND_SERVICE`。
 
-启用后输出到 `stdout`，生成结构化 JSON 日志，适合接入 AWS CloudWatch、ELK Stack 等日志聚合平台：
-
-```json
-{
-  "timestamp": "2026-07-07T14:23:01.234",
-  "level": "WARN",
-  "level_cn": "警告",
-  "application": "HoneyDew",
-  "version": "1.0.0",
-  "hostname": "honeypot-01",
-  "pid": 12345,
-  "tid": 140234567890,
-  "message": "[SSH蜜罐] 捕获凭据: 用户=\"root\" 密码=\"123456\" 来自 192.168.1.100:54321"
-}
-```
-
-### 文件日志
-
-可通过 `utilities_enable_file_logging()` 启用文件日志，以追加模式写入指定文件：
-
-```
-[2026-07-07T14:23:01.234] [WARN] [SSH蜜罐] 捕获凭据: 用户="root" 密码="123456" 来自 192.168.1.100:54321
-```
-
----
-
-## 审计追踪系统
-
-审计追踪系统独立于日志系统，专门用于记录安全事件，采用环形缓冲区和异步刷写线程设计，确保高吞吐量下不阻塞协议处理线程。
-
-### 事件类型
-
-| 事件类型                    | 中文描述 | 严重性 |
-| --------------------------- | -------- | ------ |
-| AUDIT_EVENT_CONNECTION      | 连接建立 | 低     |
-| AUDIT_EVENT_DISCONNECTION   | 连接断开 | 低     |
-| AUDIT_EVENT_AUTH_ATTEMPT    | 认证尝试 | 中     |
-| AUDIT_EVENT_AUTH_SUCCESS    | 认证成功 | 高     |
-| AUDIT_EVENT_AUTH_FAILURE    | 认证失败 | 中     |
-| AUDIT_EVENT_COMMAND         | 命令执行 | 高     |
-| AUDIT_EVENT_FILE_ACCESS     | 文件访问 | 高     |
-| AUDIT_EVENT_FILE_MODIFY     | 文件修改 | 高     |
-| AUDIT_EVENT_DATA_EXFIL      | 数据外泄 | 严重   |
-| AUDIT_EVENT_SCAN_PROBE      | 扫描探测 | 中     |
-| AUDIT_EVENT_EXPLOIT_ATTEMPT | 漏洞利用 | 严重   |
-| AUDIT_EVENT_PROTOCOL_ERROR  | 协议错误 | 低     |
-
-### 严重性级别
-
-| 级别     | 中文 | 说明                         |
-| -------- | ---- | ---------------------------- |
-| LOW      | 低   | 常规连接事件                 |
-| MEDIUM   | 中   | 认证失败、扫描探测           |
-| HIGH     | 高   | 认证成功、命令执行、文件操作 |
-| CRITICAL | 严重 | 漏洞利用尝试、数据外泄       |
-
-### 审计管道架构
-
-<p align="center">
-  <img src="docs/audit_pipeline.png" alt="HoneyDew 审计管道架构图" width="90%">
-</p>
-
-> 📁 图表源码：[audit_pipeline.mmd](docs/audit_pipeline.mmd) | 🖼️ PNG：[audit_pipeline.png](docs/audit_pipeline.png)
-
-### 审计日志格式
-
-```
-[2026-07-07 14:23:15] SEQ=42 严重性=中 协议=SSH 事件=认证失败 来源=192.168.1.100:54321 会话=ssh_8_1720354995_123456789 用户=root 详情=密码="123456"
-[2026-07-07 14:23:16] SEQ=43 严重性=高 协议=SSH 事件=命令执行 来源=192.168.1.100:54321 会话=ssh_8_1720354995_123456789 用户=- 详情=命令="whoami"
-```
-
----
-
-## 项目结构
-
-```
-HoneyDew/
-├── main.c                              # 主入口：初始化、监听线程创建、信号处理
-├── makefile                            # Make 构建脚本：编译、链接、运行、清理
-├── CMakeLists.txt                      # CMake 构建配置：跨平台编译、安装规则
-├── README.md                           # 项目文档
-├── docs/                               # 图表文档目录
-│   ├── logo.svg                        # 项目 Logo：SVG 矢量图
-│   ├── system_architecture.mmd         # 系统架构图（Mermaid 源码）
-│   ├── system_architecture.png         # 系统架构图（PNG 渲染）
-│   ├── connection_lifecycle.mmd        # 连接生命周期图（Mermaid 源码）
-│   ├── connection_lifecycle.png        # 连接生命周期图（PNG 渲染）
-│   ├── http_fsm.mmd                    # HTTP 状态机图（Mermaid 源码）
-│   ├── http_fsm.png                    # HTTP 状态机图（PNG 渲染）
-│   ├── ssh_fsm.mmd                     # SSH 状态机图（Mermaid 源码）
-│   ├── ssh_fsm.png                     # SSH 状态机图（PNG 渲染）
-│   ├── audit_pipeline.mmd              # 审计管道架构图（Mermaid 源码）
-│   ├── audit_pipeline.png              # 审计管道架构图（PNG 渲染）
-│   └── generate_png.py                 # Mermaid 转 PNG 生成脚本
-├── include/
-│   ├── config.h                        # 全局配置：日志路径、SSH 密钥路径、最大连接数
-│   ├── connection.h                    # 连接结构体定义：套接字、IP、端口、协议、状态、缓冲区
-│   ├── session.h                       # 会话表：哈希表管理、连接创建/销毁/追加数据
-│   ├── state.h                         # 状态枚举：NO_STATE、IDLE、RUNNING、STOPPED、PANIC
-│   ├── dispatcher.h                    # 服务分发器：协议-端口-处理函数映射表
-│   ├── finite_state.h                  # 有限状态机：HTTP 和 SSH 的状态定义与处理函数
-│   ├── logger.h                        # 日志系统：级别、宏、CloudWatch 模式、文件日志
-│   └── audit.h                         # 审计追踪：环形缓冲区、事件类型、严重性、刷写线程
-├── src/
-│   ├── service/
-│   │   ├── dispatcher.c                # 服务映射表 service_map[] 和 HTTP 服务入口
-│   │   ├── session.c                   # 会话哈希表实现、连接对象生命周期管理
-│   │   ├── finite_state.c              # HTTP/SSH 有限状态机实现
-│   │   ├── ssh_honeypot.c              # SSH 蜜罐：libssh 集成、KEX、认证、伪终端
-│   │   ├── ftp_honeypot.c              # FTP 蜜罐：vsFTPd 仿真、目录列表、文件操作
-│   │   ├── telnet_honeypot.c           # Telnet 蜜罐：IAC 协商、BusyBox Shell 仿真
-│   │   ├── smtp_honeypot.c             # SMTP 蜜罐：Postfix 仿真、AUTH 解码、邮件捕获
-│   │   ├── mysql_honeypot.c            # MySQL 蜜罐：二进制握手协议、COM_QUERY 捕获
-│   │   ├── redis_honeypot.c            # Redis 蜜罐：RESP 协议解析、高危命令检测
-│   │   ├── postgresql_honeypot.c       # PostgreSQL 蜜罐：线协议、MD5 认证、SSL 降级
-│   │   ├── pop3_honeypot.c             # POP3 蜜罐：Dovecot 仿真、USER/PASS 捕获
-│   │   ├── imap_honeypot.c             # IMAP 蜜罐：IMAP4rev1 仿真、LOGIN 捕获
-│   │   ├── dns_honeypot.c              # DNS 蜜罐：TCP DNS 解析、AXFR 攻击检测
-│   │   └── questdb_honeypot.c          # QuestDB 蜜罐：PG 线协议、SQL 查询捕获
-│   └── utilities/
-│       ├── logger.c                    # 日志实现：双模式输出、JSON 转义、线程安全
-│       └── audit.c                     # 审计实现：环形缓冲区、异步刷写、文件轮转
-├── audit_logs/                         # 审计日志输出目录（运行时自动创建）
-└── ssh_host_rsa_key                    # SSH 主机密钥（运行时自动生成）
-```
-
----
-
-## 编译与运行
-
-### 前置条件
-
-- GCC 编译器（支持 C99 标准）或 Clang
-- CMake >= 3.14（可选，用于跨平台构建）
-- libssh 开发库
-- POSIX 兼容操作系统（Linux / macOS）
-
-### 安装依赖
-
-**macOS (Homebrew):**
+### macOS
 
 ```bash
 brew install libssh cmake
-```
-
-**Ubuntu / Debian:**
-
-```bash
-sudo apt-get install libssh-dev cmake build-essential
-```
-
-**Fedora / RHEL:**
-
-```bash
-sudo dnf install libssh-devel cmake gcc
-```
-
-### 方式一: Make 构建（推荐开发使用）
-
-```bash
-# 编译项目（自动生成 SSH 密钥）
 make build
+sudo ./deploy/macos/install.sh
+```
 
-# 编译并运行
-make run
+脚本安装到 `/usr/local/bin/honeydew`，配置在
+`/usr/local/etc/honeydew/honeydew.json`，并通过
+`/Library/LaunchDaemons/xin.ctkqiang.honeydew.plist` 启动。
 
-# 仅生成 SSH 密钥
-make keys
+### Termux（Android）
 
-# 清理编译产物和密钥
+```bash
+pkg update && pkg install -y clang make cmake pkg-config libssh
+git clone https://github.com/ctkqiang/HoneyDew
+cd HoneyDew
+./deploy/termux/install.sh
+honeydew-start          # termux-wake-lock + nohup
+honeydew-stop
+```
+
+Termux 不能绑定 1024 以下端口，脚本默认使用开发端口。手机端更适合作为
+“随身 canary”：连接到不可信 Wi-Fi 后，观察谁在扫描 `2222`、`8080`、`5901`。
+可用 `tmux` 或 Termux 的 `termux-services` 保持进程存活。
+
+### Windows
+
+```powershell
+# 已安装 MSYS2 / MinGW 工具链时
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win --parallel
+
+# 以管理员身份安装为开机计划任务
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
+```
+
+计划任务以 `SYSTEM` 运行，脚本会自动创建入站防火墙规则（开发端口）。
+卸载：
+
+```powershell
+.\deploy\windows\install.ps1 -Uninstall
+```
+
+没有 MSYS2 时，可在 CI 产物中下载 `honeydew-windows-x86_64.exe`；该构建使用
+banner-only SSH（不依赖 libssh），其余 23 个监听器不受影响。
+
+### Docker
+
+```bash
+docker compose up -d --build
+docker compose logs -f
+```
+
+容器使用 host 网络以保留真实源地址和标准端口；如果宿主机不支持 host 网络，
+在 `docker-compose.yml` 中改用 `ports:` 映射。审计数据保存在卷
+`honeydew-data`。
+
+### 从源码构建
+
+依赖：
+
+| 组件 | 要求 |
+| --- | --- |
+| 编译器 | GCC / Clang / MSVC，C99 |
+| 构建系统 | CMake 3.16+ |
+| SSH 交互 | libssh（可选；缺失时 SSH 为 banner-only） |
+| 测试 | Python 3.8+（仅 smoke test 需要） |
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/honeydew --version
+```
+
+无 libssh 环境（例如部分 Android NDK 构建）：
+
+```bash
+cmake -S . -B build -DHONEYDEW_ENABLE_SSH=OFF
+cmake --build build --parallel
+```
+
+---
+
+## 命令
+
+```text
+honeydew [options]
+
+  -c, --config <path>       配置文件（JSON）
+  -p, --profile <name>      dev（默认）、production、opencanary
+  -d, --daemon              后台运行（Windows 请使用计划任务）
+  -f, --foreground          前台运行（默认）
+      --check-config        校验配置并退出
+      --print-config        打印生效配置
+      --list-services       列出监听器与端口
+      --log-level <level>   trace、debug、info、warn、error
+      --log-json            结构化 JSON 日志
+      --no-color            关闭 ANSI 颜色
+      --pid-file <path>     写入 PID 文件
+  -v, --version             版本与构建特性
+  -h, --help                帮助
+```
+
+配置搜索顺序：
+
+1. `--config` 指定的路径（必须存在）；
+2. `HONEYDEW_CONFIG`；
+3. Windows：`%ProgramData%\HoneyDew\honeydew.json`；
+   Termux：`$PREFIX/etc/honeydew/honeydew.json`；
+   Linux/macOS：`/etc/honeydew/honeydew.json`、
+   `/usr/local/etc/honeydew/honeydew.json`、`~/.config/honeydew/honeydew.json`；
+4. 当前目录 `honeydew.json`，然后 `config/honeydew.json`。
+
+都没有时使用内置 `dev` 配置档。
+
+常用示例：
+
+```bash
+# 生产端口（需要 root 或 CAP_NET_BIND_SERVICE）
+sudo ./build/honeydew -p production -c /etc/honeydew/honeydew.json
+
+# 仅打印最终生效的端口
+./build/honeydew -c config/honeydew.json --print-config
+
+# 只校验，不启动
+./build/honeydew -c config/honeydew.json --check-config
+
+# 日志转 JSON，交给 journald / Filebeat
+./build/honeydew --log-json --log-level info
+```
+
+---
+
+## 监听器
+
+`dev` 列是默认的开发端口，`production` 列是 `--profile production` 或
+配置文件 `"profile": "production"` 时的标准端口。
+
+| 服务 | dev | production | 传输 | 典型捕获 |
+| --- | ---: | ---: | --- | --- |
+| `http` | 8080 | 80 | TCP | 路径扫描、表单凭据、Basic Auth、User-Agent、诱饵文件下载 |
+| `ssh` | 2222 | 22 | TCP | 用户名/口令、exec/shell 命令、客户端 banner（libssh 构建） |
+| `ftp` | 2121 | 21 | TCP | USER/PASS、PWD/CWD、LIST、RETR/STOR、SITE 命令 |
+| `telnet` | 2323 | 23 | TCP | 登录凭据、shell 命令、wget/curl 下载尝试 |
+| `smtp` | 2525 | 25 | TCP | AUTH LOGIN/PLAIN、MAIL/RCPT、DATA 邮件内容 |
+| `pop3` | 1100 | 110 | TCP | USER/PASS、CAPA、AUTH |
+| `imap` | 1430 | 143 | TCP | LOGIN、AUTHENTICATE、SELECT/FETCH 探测 |
+| `dns` | 5354/udp | 53/udp | UDP | 查询域名、AXFR 区域传送、canary 域名 |
+| `dns-tcp` | 5354/tcp | 53/tcp | TCP | TCP DNS 查询与 AXFR |
+| `mysql` | 13306 | 3306 | TCP | 握手、用户名、`mysql_native_password` 响应、COM_QUERY |
+| `postgresql` | 15432 | 5432 | TCP | 启动包、SSL 协商、MD5 认证、SQL |
+| `redis` | 16379 | 6379 | TCP | RESP 命令、CONFIG SET、SLAVEOF、MODULE LOAD、Lua |
+| `questdb` | 18812 | 8812 | TCP | PostgreSQL 线协议、MD5 凭据、SQL |
+| `vnc` | 5901 | 5900 | TCP | RFB 版本、VNC 认证响应、None 认证桌面信息 |
+| `socks5` | 11080 | 1080 | TCP | 无认证/用户名密码握手、CONNECT 目标地址 |
+| `mqtt` | 11883 | 1883 | TCP | CONNECT 客户端 ID/用户名/口令、PUBLISH 主题与载荷 |
+| `mssql` | 11433 | 1433 | TCP | TDS prelogin、LOGIN7 用户名与混淆口令 |
+| `smb` | 14450 | 445 | TCP | SMB1/SMB2 negotiate、NTLM Type 1/3 域与用户名 |
+| `memcached` | 21211 | 11211 | TCP | get/set/stats、键名与写入值 |
+| `sip` | 15060/udp | 5060/udp | UDP | OPTIONS/REGISTER、Digest Authorization、User-Agent |
+| `snmp` | 11161/udp | 161/udp | UDP | v1/v2c community、Get/GetNext/Set PDU |
+| `ntp` | 11123/udp | 123/udp | UDP | 客户端版本/模式、NTP 时间响应 |
+| `tftp` | 16969/udp | 69/udp | UDP | RRQ/WRQ 文件名与模式 |
+| `elasticsearch` | 19200 | 9200 | TCP | 集群信息、`_cat/indices`、`_search` 数据泄露诱饵 |
+
+所有监听器共享连接上限、单 IP 上限、空闲超时和来源白名单。UDP 服务按数据报
+处理，TCP 服务按连接处理；任何服务都不会把客户端输入交给 shell、数据库或
+文件系统。
+
+---
+
+## 配置
+
+最小配置：
+
+```json
+{
+  "device": {"name": "honeydew-01"},
+  "profile": "dev",
+  "audit": {"enabled": true, "dir": "logs/audit"},
+  "services": {
+    "http": {"enabled": true, "port": 8080},
+    "ssh": {"enabled": true, "port": 2222}
+  }
+}
+```
+
+完整配置见 [`config/honeydew.json`](config/honeydew.json)。主要字段：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `device.name` | `honeydew` | 出现在日志、Syslog 和 Webhook 中的设备名 |
+| `profile` | `dev` | `dev`、`production`、`opencanary` |
+| `bind` | `0.0.0.0` | 全局监听地址，可被单服务 `bind` 覆盖 |
+| `max_connections` | `512` | 总并发连接上限 |
+| `max_connections_per_ip` | `32` | 单个源 IP 的并发上限 |
+| `idle_timeout` | `60` | 连接空闲超时（秒） |
+| `backlog` | `128` | TCP listen backlog |
+| `ssh_host_key` | `keys/ssh_host_rsa_key` | libssh 主机私钥路径；首次启动自动生成 |
+| `log.level` | `info` | `trace`/`debug`/`info`/`warn`/`error` |
+| `log.json` | `false` | 控制台 JSON 输出（适合 journald） |
+| `log.color` | `auto` | `auto`/`on`/`off` |
+| `log.file` | 空 | 追加写入的文件日志 |
+| `audit.enabled` | `true` | 是否写 JSONL 审计 |
+| `audit.dir` | `logs/audit` | 审计目录；按天滚动 |
+| `audit.capture_credentials` | `true` | `false` 时审计中的口令替换为 `<redacted>` |
+| `alerts.webhook.url` | 空 | HTTP Webhook 地址（TLS 由反向代理终止） |
+| `alerts.webhook.token` | 空 | `Authorization: Bearer <token>` |
+| `alerts.webhook.min_severity` | `high` | `low`/`medium`/`high`/`critical` |
+| `alerts.syslog.host` | 空 | Syslog UDP 目标 |
+| `alerts.syslog.port` | `514` | Syslog 端口 |
+| `alerts.syslog.min_severity` | `high` | Syslog 最低级别 |
+| `canary.http_token` | 空 | 首次启动生成，并保存到 `audit.dir/canary.token` |
+| `canary.http_path` | `/canary` | HTTP canary 前缀 |
+| `canary.dns_zone` | 空 | 可选 DNS canary 后缀 |
+| `allowlist` | `[]` | 忽略的来源 IP/CIDR，例如健康检查探针 |
+| `pid_file` | 空 | 写入 PID 的文件 |
+| `user` / `group` | 空 | 绑定端口后降权运行（POSIX） |
+| `services.<name>.enabled` | 开发档为 `true` | 是否启用 |
+| `services.<name>.port` | 见上表 | 端口 |
+| `services.<name>.bind` | 空 | 单服务监听地址 |
+| `services.<name>.persona` | 见服务表 | banner/页面风格，如 `apache`、`nginx`、`nasLogin` |
+
+`--print-config` 会展开 profile 和默认值，输出实际运行的监听器列表。
+
+### 生产配置建议
+
+- 只启用需要的服务。监听器越少，攻击面越小。
+- 设置 `max_connections_per_ip`（默认 32）和 `max_connections`，避免蜜罐被
+  慢连接拖死；连接空闲超时默认 60 秒。
+- 将 `allowlist` 用于负载均衡健康检查和监控探针，避免污染审计。
+- `audit.capture_credentials` 设为 `false` 时，审计中不写明文口令；如果还
+  不希望控制台打印口令，把 `log.level` 调到 `error` 或使用独立日志管道。
+- 生产端口使用 `production` 配置档，或直接写死标准端口。绑定 1024 以下
+  端口需要 root 或 `CAP_NET_BIND_SERVICE`。使用 `user`/`group` 降权时，
+  先创建好 `audit.dir`、日志目录和 `keys/` 并 `chown` 给目标用户；程序在
+  绑定端口后才降权。仓库提供了
+  [`config/honeydew.production.json`](config/honeydew.production.json)，
+  可直接复制到 `/etc/honeydew/honeydew.json` 后填写告警地址。
+
+---
+
+## 审计与告警
+
+审计写入 `audit.dir/audit-YYYYMMDD.jsonl`，每行一个 JSON 对象：
+
+```json
+{"ts":"2026-12-12T16:19:12.113Z","seq":5,"event":"file_access","severity":"high","protocol":"http","src_ip":"203.0.113.9","src_port":53302,"session":"0e594db3-d792-4725-948a-91906b8db132","user":"","detail":"GET /.env host=\"honeypot\" ua=\"curl/8.16.0\" len=0"}
+{"ts":"2026-12-12T16:19:13.001Z","seq":9,"event":"canary","severity":"critical","protocol":"dns","src_ip":"203.0.113.9","src_port":40001,"session":"","user":"","detail":"canary token 572c2c... triggered: 572c2c....canary.test"}
+```
+
+事件类型：
+
+| 事件 | 级别 | 含义 |
+| --- | --- | --- |
+| `connection` / `disconnection` | low | 连接建立/关闭 |
+| `auth_attempt` / `auth_failure` | medium | 认证尝试/失败 |
+| `auth_success` | high | 攻击者“登录”成功（蜜罐授予的假 shell） |
+| `command` | high | 命令、SQL、MQTT 发布等 |
+| `file_access` / `file_modify` | high | 诱饵文件读取、FTP 上传/删除、TFTP 写请求 |
+| `scan_probe` | medium | 常规协议探测 |
+| `exploit_attempt` | critical | AXFR、SNMP SET、TRACE、明显漏洞探测 |
+| `canary` | critical | canary URL/域名被访问 |
+| `data_exfil` | critical | 预留给外部采集器映射 |
+
+Webhook 请求体：
+
+```json
+{
+  "event": "auth_failure",
+  "severity": "medium",
+  "protocol": "ssh",
+  "src_ip": "203.0.113.9",
+  "src_port": 51544,
+  "session": "4aec0258-...",
+  "user": "root",
+  "detail": "password=\"toor\"",
+  "ts": "2026-12-12T16:19:12.113Z",
+  "device": "honeydew-01"
+}
+```
+
+同时发送：
+
+```text
+X-Honeydew-Event: auth_failure
+X-Honeydew-Severity: medium
+Authorization: Bearer <token>        # 配置了 token 时
+```
+
+Syslog 使用 RFC 5424，facility 为 `local0`：
+
+```text
+<132>1 2026-12-12T16:19:12.113Z honeydew-01 honeydew 12345 - - event=auth_failure severity=medium protocol=ssh src=203.0.113.9:51544 session=... user=root detail="password=\"toor\""
+```
+
+Webhook 只支持 `http://`，HTTPS 由反向代理（Caddy/Nginx）终止；这样蜜罐
+二进制不需要引入 TLS 栈。Webhook 队列异步发送，失败只记 warning，不阻塞
+协议线程。
+
+---
+
+## OpenCanary 兼容
+
+HoneyDew 会识别 OpenCanary 的扁平配置结构：根对象包含 `device` 与
+`ftp`、`ssh`、`http` 等同名服务对象时，自动切换为 `opencanary` 配置档
+（所有服务先禁用，再按配置逐项启用）。
+
+```bash
+./build/honeydew --config /etc/opencanary.conf --print-config
+./build/honeydew --config /etc/opencanary.conf --check-config
+```
+
+映射关系：
+
+| OpenCanary 键 | HoneyDew 服务 | 说明 |
+| --- | --- | --- |
+| `ftp` | `ftp` | 端口和 `enabled` 直接生效 |
+| `ssh` | `ssh` | `version` 作为 SSH banner 使用 |
+| `telnet` | `telnet` | |
+| `http` | `http` | `skin` 作为页面 persona，内置 `nasLogin`/`synology` |
+| `smtp` / `pop3` / `imap` | 同名 | |
+| `mysql` / `mssql` / `redis` | 同名 | |
+| `smb` / `vnc` / `socks5` | 同名 | |
+| `sip` / `snmp` / `ntp` / `tftp` | 同名 | UDP 监听器 |
+| `mqtt` / `memcached` | 同名 | |
+| `elasticsearch` | `elasticsearch` | HTTP persona |
+| `https` / `rdp` / `mongodb` / `git` / `tcpbanner` / `portscan` / `llm` | 未实现 | 启动时打印 warning，不会静默忽略 |
+
+OpenCanary 的 `logtype`、日志文件和告警后端字段不参与映射；HoneyDew 使用自己的
+`audit`/`alerts` 配置。这样两套系统可以共享同一份服务清单，而日志可以统一
+落到 JSONL/Syslog/Webhook。
+
+---
+
+## ArtexPot 风格诱饵
+
+[ArtexPot](https://github.com/NebuSec/ArtexPot) 的核心观察是：自动化扫描器
+和攻击代理会主动寻找“能直接拿走的东西”，比如泄露的 `.git`、`.env`、
+备份包、内部 API 文档和 SDK。HoneyDew 在 HTTP 服务中实现了这些诱饵，但只做
+**记录与 canary**，不包含 ArtexPot 的代码执行/反制载荷：
+
+| 路径 | 返回内容 |
+| --- | --- |
+| `/.git/config` | 指向 canary URL 的 git remote |
+| `/.env`、`/.env.bak` | 假数据库口令、假 AWS key、canary URL |
+| `/.aws/credentials`、`/.ssh/id_rsa` | 假凭据/私钥，带 canary 注释 |
+| `/wp-config.php.bak`、`/config.json` | 假 WordPress/应用配置 |
+| `/backup.sql`、`/backup.zip`、`/backup.tar` | 假备份，内容含 canary URL |
+| `/docker-compose.yml`、`/.docker/config.json` | 假部署配置 |
+| `/mcp.json`、`/.well-known/mcp.json` | 假 MCP 服务清单，指向 canary endpoint |
+| `/openapi.json`、`/swagger.json`、`/api-docs` | 假内部 API 文档 |
+| `/actuator/env`、`/actuator/health` | 假 Spring Boot 泄露 |
+| `/server-status`、`/phpinfo.php` | 假 Apache/PHP 信息页 |
+| `/debug.log`、`/error.log` | 假生产日志 |
+| `/WEB-INF/web.xml`、`/graphql`、`/.DS_Store` | 常见扫描/泄露路径 |
+| `/canary/<token>` | 1×1 GIF，同时写入 `critical` 审计 |
+| `robots.txt` | 主动列出部分诱饵路径，吸引扫描器 |
+
+canary token 在第一次启动时生成，保存在 `audit.dir/canary.token`，权限 0600。
+任何访问 `/canary/<token>` 或查询 `<token>.<dns_zone>` 的请求都会触发
+`AUDIT_EVENT_CANARY`。
+
+不要把诱饵文件换成真实凭据，也不要在其中放入可执行载荷。若要把 HoneyDew
+接入现有的 deception 平台，建议把 `canary` 事件作为唯一的高置信度信号，
+`file_access`/`exploit_attempt` 作为上下文。
+
+---
+
+## 运行在哪里
+
+蜜罐不是普通 Web 应用：它需要真实源 IP、多个端口，并且会主动记录恶意流量。
+部署位置直接决定它是否有效。
+
+| 场景 | 推荐位置 | 原因 |
+| --- | --- | --- |
+| 本地学习 / 开发 | 笔记本上的 VM、Docker 或 `make run` | 使用 `dev` 高位端口，不干扰本机服务，不需要公网 IP |
+| 公网 canary | 一台**独立**的云主机（EC2/Droplet/自有 VM） | 需要真实公网源 IP、标准端口和独立防火墙 |
+| AWS ECS | **ECS on EC2 + `networkMode: host`** | Fargate 不支持 host 网络和低端口，LB 会隐藏源 IP |
+| AWS EKS / DOKS | 专用节点池上的 DaemonSet + hostNetwork | 每个节点一个 pod，保留源地址；共享集群容易端口冲突 |
+| DigitalOcean | Droplet 优先；DOKS 次之 | Droplet 最简单，Cloud Firewall 控制入站，日志落本地盘 |
+| 与真实业务同机 | 不推荐 | 端口冲突、数据污染、被攻破后横向移动风险 |
+| 共享多租户集群 | 不推荐 | 蜜罐故意暴露大量端口，必须隔离 |
+
+### 本地
+
+```bash
+make build
+./build/honeydew --config config/honeydew.json
+```
+
+配合 `make attack` 做自测。不要把本地实例直接暴露到公网；需要公网测试时
+使用 `production` 配置，并在主机防火墙/云安全组只放行蜜罐端口。
+
+### DigitalOcean
+
+推荐一台独立的 Ubuntu Droplet：
+
+1. 创建 Droplet（1 vCPU / 1 GB 足够做低流量 canary），只分配公网 IPv4。
+2. 使用 `deploy/ubuntu/install.sh` 安装。
+3. 在 DO Cloud Firewall 中只放行蜜罐端口。**不要放行管理 SSH 到 22**，
+   因为 22 会被蜜罐占用；通过 DO Console、Tailscale 或带外管理登录。
+4. 把审计目录挂到块存储或定期同步到对象存储；不要把日志留在临时盘。
+5. 不要在前面加 DigitalOcean Load Balancer：它会改写源地址。
+
+### AWS EC2
+
+EC2 是公网 canary 最直接的形态：
+
+- 独立 VPC/子网或至少独立安全组；
+- 只放行蜜罐端口，管理走 SSM Session Manager（不要占用 22）；
+- 不挂载有业务权限的 IAM role；
+- 开启 VPC Flow Logs，限制出站到告警端点；
+- 用 EBS 保存 `logs/audit`，或把 JSONL 交给 CloudWatch Agent/Vector；
+- 不要放在 Auto Scaling 组里自动重建；蜜罐是有状态资产。
+
+### AWS ECS
+
+**Fargate 不适合**这个项目：它没有 host 网络、不能直接绑定 22/80/53，
+而且前置 ALB/NLB 通常会改写或隐藏真实源地址。若必须用 ECS：
+
+- 使用 **ECS on EC2**，任务定义 `networkMode: host`；
+- 每个 EC2 实例只跑一个蜜罐任务；
+- 任务使用 `NET_BIND_SERVICE` 或高位端口；
+- 安全组只放行蜜罐端口；
+- 日志用 `awslogs` 收集 stdout，审计 JSONL 落宿主机 EBS；
+- 不要使用 Service Load Balancer。
+
+如果只是想要托管编排，EKS DaemonSet 比 ECS Fargate 更合适。可用的
+ECS on EC2 任务定义和服务模板在 [`deploy/ecs/`](deploy/ecs/README.md)。
+
+### Kubernetes
+
+`deploy/k8s/` 提供 DaemonSet + hostNetwork 清单，默认使用开发端口，避免
+抢占节点的 22/53。专用节点池切换到生产配置的方法、EKS/DOKS/kind 的差异
+见 [`deploy/k8s/README.md`](deploy/k8s/README.md)。
+
+```bash
+kubectl apply -k deploy/k8s
+kubectl -n honeydew get pods -o wide
+kubectl -n honeydew logs -l app.kubernetes.io/name=honeydew --tail=50
+```
+
+---
+
+## 部署
+
+### systemd（推荐）
+
+```bash
+sudo ./deploy/ubuntu/install.sh
+sudo systemctl status honeydew
+sudo journalctl -u honeydew -f
+```
+
+单元文件在 [`deploy/honeydew.service`](deploy/honeydew.service)，包含：
+
+- `User=honeydew`、`Group=honeydew`；
+- `AmbientCapabilities=CAP_NET_BIND_SERVICE`（允许绑定标准端口）；
+- `NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=strict`；
+- `StateDirectory`/`LogsDirectory`；
+- `Restart=on-failure`。
+
+### launchd（macOS）
+
+```bash
+sudo ./deploy/macos/install.sh
+sudo launchctl print system/xin.ctkqiang.honeydew
+```
+
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1
+Get-ScheduledTask -TaskName HoneyDew
+```
+
+HoneyDew 没有实现 Windows Service Control Manager 协议；计划任务以 `SYSTEM`
+开机启动，是更简单、可审计的做法。需要标准端口时，计划任务本身有管理员
+权限。
+
+### Termux
+
+```bash
+./deploy/termux/install.sh
+honeydew-start
+```
+
+`honeydew-start` 会申请 `termux-wake-lock` 并用 `nohup` 启动；日志在
+`~/.honeydew/logs/honeydew.log`。
+
+### Docker
+
+开发端口：
+
+```bash
+docker compose up -d --build
+docker compose exec honeydew honeydew --check-config
+```
+
+标准端口（生产）需要 `NET_BIND_SERVICE`，并使用生产配置：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
+docker compose exec honeydew honeydew --version
+```
+
+容器使用 host 网络保留真实源地址；镜像固定以 UID/GID `10001` 运行。不要把
+Docker 的端口映射或云负载均衡放在前面，否则审计里的源 IP 会变成代理地址。
+
+### 防火墙与端口重定向
+
+生产环境通常不直接在蜜罐上开放 22/80 等标准端口，而是：
+
+- 在云安全组/防火墙只放行蜜罐端口；
+- 用 `iptables`/`nftables` 把 22→2222、80→8080 做 DNAT；
+- 或使用 `socat`/HAProxy 在边缘做端口转发，蜜罐只监听非特权端口。
+
+不要在蜜罐上部署真实业务、SSH 管理入口或云元数据代理。
+
+### 日志轮转
+
+审计文件按天滚动，但不会自动删除。生产环境请配置 logrotate：
+
+```text
+/var/lib/honeydew/logs/audit/*.jsonl {
+  daily
+  rotate 30
+  compress
+  missingok
+  notifempty
+  copytruncate
+}
+```
+
+---
+
+## 攻击模拟
+
+仓库自带一个 C 语言攻击模拟器 [`tools/attack.c`](tools/attack.c)。它按真实
+扫描器的顺序连接蜜罐，发送假凭据和小载荷，验证每个协议是否在工作，并
+触发审计和 canary。它只做非破坏性探测：不写目标磁盘、不执行命令、不建立
+代理。
+
+先启动蜜罐：
+
+```bash
+make build
+./build/honeydew --config config/honeydew.json
+```
+
+另开一个终端：
+
+```bash
+make attack
+```
+
+输出示例：
+
+```text
+HoneyDew attack emulator
+target: 127.0.0.1  profile: dev  config: config/honeydew.json
+
+[+] http           GET / -> 200 (admin panel)
+[+] http           GET /.env -> 200 (.env decoy)
+[+] ftp            credential accepted and passive listing served
+[+] redis          PING, CONFIG SET and SLAVEOF attempts sent
+[+] dns            canary name 572c...canary.test resolved
+...
+summary: 29 probes reached, 0 failed, 1 skipped
+```
+
+常用参数：
+
+```bash
+# 只测 HTTP、FTP、Redis
+make attack ATTACK_ARGS="--only http,ftp,redis"
+
+# 指定远端蜜罐和配置
+make attack ATTACK_ARGS="--host 203.0.113.10 --config /etc/honeydew/honeydew.json"
+
+# 生产端口（需要先以 production 配置启动蜜罐）
+make attack-production
+
+# 单端口覆盖，适合临时改过配置
+./build/attack-emulator --config config/honeydew.json --port http=18080
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--host` | 目标地址，默认 `127.0.0.1` |
+| `--config` | HoneyDew JSON 配置，读取端口、profile、canary 路径 |
+| `--profile` | `dev` 或 `production` |
+| `--token` | 显式指定 canary token |
+| `--only` | 逗号分隔的服务名 |
+| `--port name=port` | 覆盖单个服务端口 |
+| `--timeout` | 连接/读取超时，默认 2000 ms |
+
+`make attack` 只应用于你自己拥有或已获授权的蜜罐实例。模拟器会故意发送
+`admin/password` 等假凭据，因此它产生的审计记录应当能在
+`logs/audit/audit-*.jsonl` 中看到。
+
+---
+
+## 平台支持
+
+| 平台 | 构建 | 运行 | 说明 |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 / Debian | 已验证 | 已验证 | Docker aarch64 上 53/53 smoke test 通过 |
+| macOS 14+ (Apple Silicon) | 已验证 | 已验证 | 本机 53/53 smoke test 通过 |
+| Windows 10/11 x86_64 | 已验证交叉编译 | CI 配置运行 smoke test | MinGW-w64 产物；MSYS2 + libssh 可启用交互 SSH |
+| Termux / Android arm64 | 已验证交叉编译 | 设备上运行 | NDK API 24 产物；SSH 默认 banner-only，`pkg install libssh` 后可交互 |
+| Docker | 已验证 | 已验证 | Ubuntu 24.04 多阶段构建 |
+
+平台差异：
+
+- **Windows**：没有 `fork`，`--daemon` 为 no-op；请使用计划任务。
+  `SIGTERM`/控制台 `CTRL_BREAK` 会触发优雅退出。
+- **Termux**：不能绑定 1024 以下端口；Android 可能回收后台进程，建议
+  `termux-wake-lock` + `tmux`。`/dev/urandom` 兜底，兼容旧 bionic。
+- **macOS**：默认开发端口避开了 mDNS（5353）和屏幕共享（5900）。
+- **Linux**：`getrandom` 优先，失败时回退 `/dev/urandom`。
+
+---
+
+## 安全设计
+
+HoneyDew 的目标是收集情报，不是提供真实服务：
+
+- 不执行客户端输入：SSH 的“shell”是固定回复，HTTP 不包含服务端脚本，
+  FTP 不落盘，MySQL/PostgreSQL 不连接真实数据库。
+- 不代理流量：SOCKS5 返回拒绝，SIP 不建立通话，TFTP 不传输文件。
+- 不暴露真实文件系统：所有目录列表、配置文件、备份包都是内存中的诱饵。
+- 连接有上限：总连接数、单 IP 并发、空闲超时均可配置。
+- 默认不跟随重定向、不访问外部 URL；Webhook 是唯一的主动出站请求。
+- 审计中的口令默认保留；不需要时把 `audit.capture_credentials` 设为 `false`。
+
+仍然需要注意：
+
+- 蜜罐会保存攻击者提交的凭据、命令和邮件内容，可能包含个人信息。请设置
+  保留期限、访问控制和加密存储。
+- 蜜罐主机应独立隔离，限制出站流量，避免被当作跳板。
+- 不要把蜜罐和真实管理面放在同一网段或同一台主机上。
+- Webhook 只支持明文 HTTP；跨公网请使用反向代理并在代理层做认证与 TLS。
+
+---
+
+## 开发
+
+```bash
+make help              # 全部目标与默认值
+make about             # 打印运行时流程与部署提示
+make build             # 构建到 build/honeydew
+make check-config      # 校验 config/honeydew.json
+make opencanary-check  # 校验 tests/opencanary.json
+make print-config      # 打印生效配置
+make list              # 列出监听器与端口
+make test              # 53 项集成 smoke test
+make verify            # 配置 + OpenCanary + smoke test
+make run               # 使用 config/honeydew.json 启动
+make run-production    # 使用生产配置启动
+make ubsan             # UBSan 构建并跑完整测试
+make linux-docker-test # Ubuntu 容器内构建并跑测试
+make android           # Android/Termux arm64 交叉编译
+make windows           # MinGW 交叉编译（无 libssh）
+make docker-test       # 构建并校验 Docker 镜像
+make dist              # 生成 TGZ/ZIP
 make clean
 ```
 
-### 方式二: CMake 构建（推荐跨平台 / 生产部署）
-
-CMake 支持多种生成器（Make、Ninja、Xcode、Visual Studio），适合跨平台编译和 IDE 集成。
-
-**基本构建流程:**
+`make` 的所有路径、配置和编译器都可用变量覆盖，例如：
 
 ```bash
-# 创建构建目录
-mkdir -p build && cd build
-
-# 配置（Release 模式）
-cmake .. -DCMAKE_BUILD_TYPE=Release
-
-# 编译（自动并行）
-cmake --build . -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
-
-# 运行
-./蜜罐
+make CONFIG=/etc/honeydew/honeydew.json run
+make BUILD_TYPE=Debug build
+make CROSS_CC=x86_64-w64-mingw32-gcc windows
 ```
 
-**Debug 构建（含调试符号）:**
+### 测试覆盖
 
-```bash
-cmake .. -DCMAKE_BUILD_TYPE=Debug
-cmake --build . -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+[`tests/smoke.py`](tests/smoke.py) 启动真实进程并验证：
+
+- 24 个监听器的启动与端口；
+- HTTP 页面、诱饵文件、登录凭据、canary、TRACE 拒绝；
+- FTP/Telnet/SMTP/POP3/IMAP 登录与命令捕获；
+- MySQL/PostgreSQL/Redis/QuestDB 协议握手；
+- VNC/SOCKS5/MQTT/MSSQL/SMB/memcached 交互；
+- DNS（UDP/TCP）、SIP、SNMP、NTP、TFTP；
+- JSONL 审计事件、事件级别、协议覆盖、HTTP 凭据；
+- Syslog 与 Webhook 告警；
+- OpenCanary 配置导入；
+- `--version`、`--check-config`、`--print-config`；
+- `SIGTERM`/`CTRL_BREAK` 优雅退出。
+
+当前结果：
+
+```text
+macOS (Apple Silicon):  53/53 checks passed
+Ubuntu 24.04 (aarch64): 53/53 checks passed
 ```
 
-**使用 Ninja 生成器（更快的增量构建）:**
+完整命令与输出见 [`docs/verification.md`](docs/verification.md)。
 
-```bash
-cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja
-```
+### CI
 
-**使用 Xcode 生成器（macOS IDE 开发）:**
+[`.github/workflows/compile-cross-platform.yml`](.github/workflows/compile-cross-platform.yml)
+包含：
 
-```bash
-cmake .. -G Xcode
-open HoneyDew.xcodeproj
-```
+- Ubuntu 构建 + smoke test；
+- macOS 构建 + smoke test；
+- Windows（MSYS2 + libssh）构建 + smoke test；
+- Android NDK arm64 交叉编译（Termux 产物）；
+- Docker 构建与 `--check-config`。
 
-**安装到系统:**
+### 目录结构
 
-```bash
-cd build
-sudo cmake --install .
-# 二进制 -> /usr/local/bin/蜜罐
-# 密钥   -> /usr/local/etc/honeydew/keys/
-# 头文件 -> /usr/local/include/honeydew/
-```
-
-**自定义安装路径:**
-
-```bash
-cmake .. -DCMAKE_INSTALL_PREFIX=/opt/honeydew
-cmake --build .
-cmake --install .
-```
-
-**清理 CMake 构建:**
-
-```bash
-cd .. && rm -rf build
-```
-
-### Make 与 CMake 对比
-
-| 特性       | Make                | CMake                        |
-| ---------- | ------------------- | ---------------------------- |
-| 配置复杂度 | 零配置，直接 `make` | 需要 `cmake ..` 配置步骤     |
-| 跨平台     | 仅 POSIX            | macOS / Linux / Windows      |
-| IDE 集成   | 无                  | Xcode / CLion / VS Code      |
-| 生成器     | 仅 Make             | Make / Ninja / Xcode / VS    |
-| 依赖查找   | 手动指定路径        | 自动 `pkg-config` + 回退搜索 |
-| 增量构建   | 基于文件时间戳      | 基于依赖图（更精确）         |
-| 安装规则   | 无                  | `cmake --install`            |
-| 推荐场景   | 本地快速开发        | CI/CD、生产部署、跨平台      |
-
-### SSH 主机密钥
-
-两种构建方式都会**自动生成** SSH 密钥。密钥存放在 `keys/` 目录下：
-
-```
-keys/
-  ssh_host_rsa_key       # 私钥 (权限 0600)
-  ssh_host_rsa_key.pub   # 公钥 (权限 0644)
-```
-
-构建时的密钥生成流程：
-
-1. 检查 `keys/ssh_host_rsa_key` 是否存在且非空
-2. 若不存在，自动创建 `keys/` 目录（权限 `0700`）
-3. 调用 `ssh-keygen -t rsa -b 2048` 生成密钥对
-4. 设置私钥权限 `0600`，公钥权限 `0644`
-5. 验证私钥 PEM 格式头（`-----BEGIN`）和公钥文件完整性
-
-```
-[密钥生成] 正在生成 RSA-2048 SSH 主机密钥...
-[密钥生成] 私钥: keys/ssh_host_rsa_key (权限=0600)
-[密钥生成] 公钥: keys/ssh_host_rsa_key.pub (权限=0644)
-[密钥验证] 私钥格式正确 (PEM)
-[密钥验证] 公钥文件有效
-[密钥生成] SSH 密钥对生成并验证完毕
-```
-
-> 注意: `keys/` 目录已在 `.gitignore` 中排除。每个部署环境应独立生成自己的密钥。
-
-### 运行输出
-
-```
-[信息] [蜜罐] 正在启动 HoneyDew v1.0.0
-[信息] [蜜罐] SSH 密钥对验证通过
-[信息] [蜜罐] 共 12 个服务待启动，最大连接数 100
-[信息] [审计] 审计追踪系统已启动 (缓冲区=4096 条记录)
-[信息] [蜜罐] 端口 9090 已启动监听
-[信息] [蜜罐] 端口 2222 已启动监听
-[信息] [蜜罐] 端口 2121 已启动监听
-[信息] [蜜罐] 端口 2323 已启动监听
-[信息] [蜜罐] 端口 2525 已启动监听
-[信息] [蜜罐] 端口 3306 已启动监听
-[信息] [蜜罐] 端口 6379 已启动监听
-[信息] [蜜罐] 端口 5432 已启动监听
-[信息] [蜜罐] 端口 1100 已启动监听
-[信息] [蜜罐] 端口 1430 已启动监听
-[信息] [蜜罐] 端口 5353 已启动监听
-[信息] [蜜罐] 端口 8812 已启动监听
+```text
+HoneyDew/
+├── main.c                     # CLI、监听器生命周期、信号、降权
+├── include/
+│   ├── platform.h             # POSIX/Windows 适配层
+│   ├── config.h               # 配置结构、profile、OpenCanary 映射
+│   ├── json.h                 # 无依赖 JSON 解析
+│   ├── audit.h / alerts.h     # JSONL 审计、Syslog、Webhook
+│   ├── guard.h                # CIDR 白名单、单 IP 并发
+│   ├── dispatcher.h           # 服务注册表与 handler 原型
+│   └── ...
+├── src/
+│   ├── service/
+│   │   ├── http_honeypot.c    # HTTP 解析、诱饵、canary
+│   │   ├── ssh_honeypot.c     # libssh 交互 / banner-only
+│   │   ├── aux_honeypots.c    # VNC/SOCKS5/MQTT/MSSQL/SMB/memcached
+│   │   ├── udp_honeypots.c    # SIP/SNMP/NTP/TFTP
+│   │   └── ...                # FTP/Telnet/SMTP/MySQL/Redis/...
+│   └── utilities/
+│       ├── platform.c         # socket/thread/time/daemon/privilege
+│       ├── config.c           # 配置加载与校验
+│       ├── logger.c           # 控制台/JSON 日志
+│       ├── audit.c            # 环形缓冲、异步 JSONL
+│       ├── alerts.c           # Webhook + Syslog
+│       ├── guard.c            # 来源限制
+│       └── json.c
+├── config/honeydew.json       # 开发配置
+├── deploy/                    # systemd/launchd/Termux/Windows/Kubernetes
+├── tools/attack.c             # C 攻击模拟器（非破坏性自测）
+├── tests/smoke.py             # 集成测试
+├── Dockerfile
+├── docker-compose.yml
+└── docker-compose.production.yml
 ```
 
 ---
 
-## 攻击模拟指南
-
-以下为每个协议的测试命令、攻击者视角和蜜罐日志记录。
-
-### HTTP (端口 9090)
-
-**测试命令：**
-
-```bash
-curl http://localhost:9090/
-```
-
-**攻击者看到的响应：**
-
-```html
-HTTP/1.1 200 OK Server: Apache/2.4.29 (Ubuntu) X-Powered-By: PHP/7.2.10
-
-<!DOCTYPE html>
-<html>
-  <head>
-    <title>Admin Panel</title>
-  </head>
-  <body>
-    <h1>Welcome to Admin Dashboard</h1>
-    <!-- DB: mysql://root:root@localhost:3306/admin -->
-    <form action="/login" method="POST">
-      <input name="username" placeholder="admin" />
-      <input name="password" type="password" />
-      <button>Login</button>
-    </form>
-  </body>
-</html>
-```
-
-**蜜罐日志：**
-
-```
-[信息] [HTTP蜜罐] 新会话建立: 127.0.0.1:54321 (套接字=8)
-[调试] [HTTP蜜罐] 收到指令: "GET / HTTP/1.1" (套接字=8)
-[信息] [HTTP蜜罐] 会话已关闭 (套接字=8)
-```
-
-### SSH (端口 2222)
-
-**测试命令：**
-
-```bash
-ssh -o StrictHostKeyChecking=no -p 2222 root@localhost
-```
-
-**攻击者看到的交互：**
-
-```
-root@localhost's password: ******
-Welcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-91-generic x86_64)
-
-Last login: Sun Jul  6 12:45:33 2026 from 203.0.113.42
-root@honeydew:~# whoami
-root
-root@honeydew:~# cat /etc/passwd
-root:x:0:0:root:/root:/bin/bash
-daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
-www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
-```
-
-**蜜罐日志：**
-
-```
-[信息] [SSH蜜罐] 新会话建立: 127.0.0.1:54322 (套接字=9)
-[信息] [SSH蜜罐] 密钥交换成功: 127.0.0.1:54322
-[警告] [SSH蜜罐] 捕获凭据: 用户="root" 密码="123456" 来自 127.0.0.1:54322
-[警告] [SSH蜜罐] 攻击者已"登录": 127.0.0.1:54322
-[警告] [SSH蜜罐] 执行命令: "whoami" 来自 127.0.0.1:54322
-[警告] [SSH蜜罐] 执行命令: "cat /etc/passwd" 来自 127.0.0.1:54322
-```
-
-### FTP (端口 2121)
-
-**测试命令：**
-
-```bash
-ftp localhost 2121
-# 或使用命令行
-curl ftp://localhost:2121/ --user admin:password
-```
-
-**攻击者看到的交互：**
-
-```
-220 (vsFTPd 3.0.3)
-USER admin
-331 Please specify the password.
-PASS password
-230 Login successful.
-LIST
-150 Here comes the directory listing.
--rw-r--r--  1 www-data www-data  2048576 Jul 04 22:15 backup.sql
--rw-------  1 root     root          487 Jun 15 09:44 .htpasswd
--rw-r--r--  1 www-data www-data     3214 Jul 01 16:33 wp-config.php
--rw-r--r--  1 www-data www-data      741 Jun 20 11:22 .env
-226 Directory send OK.
-```
-
-**蜜罐日志：**
-
-```
-[信息] [FTP蜜罐] 新连接建立: 127.0.0.1:54323 (套接字=10)
-[警告] [FTP蜜罐] 收到用户名: "admin" 来自 127.0.0.1:54323
-[警告] [FTP蜜罐] 捕获凭据: 用户="admin" 密码="password" 来自 127.0.0.1:54323 (第1次尝试)
-[警告] [FTP蜜罐] 目录列表请求: "." 来自 127.0.0.1:54323
-```
-
-### Telnet (端口 2323)
-
-**测试命令：**
-
-```bash
-telnet localhost 2323
-```
-
-**攻击者看到的交互：**
-
-```
-Ubuntu 22.04.3 LTS
-honeydew login: admin
-Password: ******
-
-BusyBox v1.35.0 (Ubuntu 1:1.35.0-4ubuntu1) built-in shell (ash)
-Enter 'help' for a list of built-in commands.
-
-root@honeydew:~# id
-uid=0(root) gid=0(root) groups=0(root)
-root@honeydew:~# uname -a
-Linux honeydew 5.15.0-91-generic #101-Ubuntu SMP x86_64
-```
-
-**蜜罐日志：**
-
-```
-[信息] [Telnet蜜罐] 新会话建立: 127.0.0.1:54324 (套接字=11)
-[警告] [Telnet蜜罐] 捕获凭据: 用户="admin" 密码="password" 来自 127.0.0.1:54324
-[警告] [Telnet蜜罐] 攻击者已"登录": 127.0.0.1:54324
-[警告] [Telnet蜜罐] 执行命令: "id" 来自 127.0.0.1:54324
-```
-
-### SMTP (端口 2525)
-
-**测试命令：**
-
-```bash
-# 使用 swaks 工具
-swaks --to victim@example.com --from attacker@evil.com --server localhost --port 2525 --auth-user admin --auth-password secret
-
-# 或使用 telnet
-telnet localhost 2525
-EHLO evil.com
-AUTH LOGIN
-```
-
-**攻击者看到的交互：**
-
-```
-220 mail.honeydew.local ESMTP Postfix (Ubuntu)
-250-mail.honeydew.local
-250-SIZE 10240000
-250-AUTH PLAIN LOGIN
-250 OK
-```
-
-**蜜罐日志：**
-
-```
-[信息] [SMTP蜜罐] 新会话建立: 127.0.0.1:54325 (套接字=12)
-[警告] [SMTP蜜罐] 客户端标识: "evil.com" 来自 127.0.0.1:54325
-[警告] [SMTP蜜罐] AUTH LOGIN 用户名(base64): "YWRtaW4=" 来自 127.0.0.1:54325
-[警告] [SMTP蜜罐] 捕获凭据: 用户="admin" 密码="secret" 来自 127.0.0.1:54325
-```
-
-### MySQL (端口 3306)
-
-**测试命令：**
-
-```bash
-mysql -h 127.0.0.1 -P 3306 -u root -p
-```
-
-**攻击者看到的响应：**
-
-```
-ERROR 1045 (28000): Access denied for user 'root'@'127.0.0.1' (using password: YES)
-```
-
-**蜜罐日志：**
-
-```
-[信息] [MySQL蜜罐] 新连接建立: 127.0.0.1:54326 (套接字=13)
-[调试] [MySQL蜜罐] 握手包已发送 (78 字节): 127.0.0.1:54326
-[警告] [MySQL蜜罐] 捕获登录尝试: 用户="root" 来自 127.0.0.1:54326
-[信息] [MySQL蜜罐] 会话已关闭: 127.0.0.1:54326
-```
-
-### Redis (端口 6379)
-
-**测试命令：**
-
-```bash
-redis-cli -h 127.0.0.1 -p 6379
-```
-
-**攻击者看到的交互：**
-
-```
-127.0.0.1:6379> INFO
-# Server
-redis_version:6.2.6
-...
-127.0.0.1:6379> KEYS *
-1) "session:abc123"
-2) "users:admin"
-3) "tokens:refresh_key"
-4) "api_keys:production"
-127.0.0.1:6379> CONFIG SET dir /var/www/html
-OK
-```
-
-**蜜罐日志：**
-
-```
-[信息] [Redis蜜罐] 新连接建立: 127.0.0.1:54327 (套接字=14)
-[警告] [Redis蜜罐] 收到命令: "INFO" 来自 127.0.0.1:54327
-[警告] [Redis蜜罐] 收到命令: "KEYS *" 来自 127.0.0.1:54327
-[警告] [Redis蜜罐] KEYS 扫描: 模式="*" 来自 127.0.0.1:54327
-[警告] [Redis蜜罐] CONFIG SET 攻击检测: 键="dir" 值="/var/www/html" 来自 127.0.0.1:54327
-```
-
-### PostgreSQL (端口 5432)
-
-**测试命令：**
-
-```bash
-psql -h 127.0.0.1 -p 5432 -U postgres
-```
-
-**攻击者看到的响应：**
-
-```
-psql: error: connection to server at "127.0.0.1", port 5432 failed:
-FATAL:  password authentication failed for user "postgres"
-```
-
-**蜜罐日志：**
-
-```
-[信息] [PostgreSQL蜜罐] 新连接建立: 127.0.0.1:54328 (套接字=15)
-[信息] [PostgreSQL蜜罐] 启动参数: 用户="postgres" 来自 127.0.0.1:54328
-[警告] [PostgreSQL蜜罐] 捕获认证凭据: 用户="postgres" MD5哈希="md5abc123..." 来自 127.0.0.1:54328
-```
-
-### POP3 (端口 1100)
-
-**测试命令：**
-
-```bash
-telnet localhost 1100
-USER admin@example.com
-PASS secret123
-```
-
-**攻击者看到的交互：**
-
-```
-+OK Dovecot ready.
-+OK
--ERR Authentication failed.
-```
-
-**蜜罐日志：**
-
-```
-[信息] [POP3蜜罐] 新连接建立: 127.0.0.1:54329 (套接字=16)
-[信息] [POP3蜜罐] 用户名: "admin@example.com" 来自 127.0.0.1:54329
-[警告] [POP3蜜罐] 捕获凭据: 用户="admin@example.com" 密码="secret123" 来自 127.0.0.1:54329
-```
-
-### IMAP (端口 1430)
-
-**测试命令：**
-
-```bash
-telnet localhost 1430
-a001 LOGIN admin@example.com password123
-```
-
-**攻击者看到的交互：**
-
-```
-* OK [CAPABILITY IMAP4rev1 LITERAL+ SASL-IR LOGIN-REFERRALS AUTH=PLAIN] Dovecot ready.
-a001 NO [AUTHENTICATIONFAILED] Authentication failed.
-```
-
-**蜜罐日志：**
-
-```
-[信息] [IMAP蜜罐] 新连接建立: 127.0.0.1:54330 (套接字=17)
-[警告] [IMAP蜜罐] 捕获凭据: 用户="admin@example.com" 密码="password123" 来自 127.0.0.1:54330
-```
-
-### DNS (端口 5353)
-
-**测试命令：**
-
-```bash
-# A 记录查询
-dig @127.0.0.1 -p 5353 +tcp example.com
-
-# 区域传送攻击测试
-dig @127.0.0.1 -p 5353 +tcp example.com AXFR
-```
-
-**攻击者看到的响应（A 记录）：**
-
-```
-;; ANSWER SECTION:
-example.com.    300    IN    A    10.0.2.15
-```
-
-**蜜罐日志：**
-
-```
-[信息] [DNS蜜罐] 新连接建立: 127.0.0.1:54331 (套接字=18)
-[警告] [DNS蜜罐] 查询域名: "example.com" (类型=1) 来自 127.0.0.1:54331
-[信息] [DNS蜜罐] 返回伪造 A 记录 10.0.2.15: "example.com" -> 127.0.0.1:54331
-```
-
-**AXFR 攻击检测日志：**
-
-```
-[错误] [DNS蜜罐] 检测到区域传送 (AXFR) 攻击: 域名="example.com" 来自 192.168.1.100:54331
-```
-
-### QuestDB (端口 8812)
-
-**测试命令：**
-
-```bash
-psql -h 127.0.0.1 -p 8812 -U admin
-# 登录后执行 SQL
-SELECT * FROM trades;
-```
-
-**攻击者看到的交互：**
-
-```
-Password for user admin: ******
-psql (14.10)
-Type "help" for help.
-
-admin=> SELECT * FROM trades;
-(0 rows)
-```
-
-**蜜罐日志：**
-
-```
-[信息] [QuestDB蜜罐] 新连接建立: 127.0.0.1:54332 (套接字=19)
-[信息] [QuestDB蜜罐] 启动参数: 用户="admin" 来自 127.0.0.1:54332
-[警告] [QuestDB蜜罐] 捕获认证凭据: 用户="admin" MD5哈希="md5..." 来自 127.0.0.1:54332
-[警告] [QuestDB蜜罐] SQL 查询: "SELECT * FROM trades" 来自 127.0.0.1:54332
-```
+## 常见问题
+
+**端口被占用，启动只打印 bind 失败怎么办？**
+用 `--list-services` 或 `--print-config` 查看端口；开发档使用 13306/16379/
+15432 等高位端口，生产档才使用标准端口。确认没有真实服务占用后，
+`ss -lntup`（Linux）或 `lsof -iTCP -sTCP:LISTEN`（macOS）排查。
+
+**为什么没有抓到 SSH 口令？**
+默认构建需要 libssh 才能完成密钥交换和认证。没有 libssh 时 SSH 监听器只
+发送 banner、记录客户端版本，不接受认证。安装 `libssh-dev`/`libssh` 后重新
+编译即可。
+
+**Webhook 没收到？**
+只支持 `http://`，检查 `alerts.webhook.min_severity` 是否低于事件级别
+（默认 `high`），并确认蜜罐主机能访问目标。事件在审计线程中异步入队，
+队列满时会丢弃。
+
+**审计文件在哪？**
+默认 `logs/audit/audit-YYYYMMDD.jsonl`（相对工作目录）。systemd 部署在
+`/var/lib/honeydew/logs/audit/`。canary token 在同目录的 `canary.token`。
+
+**可以把它放在公网吗？**
+可以，但必须隔离：独立主机/容器、最小出站、只开放蜜罐端口、定期清理审计、
+不要在同一台机器上运行真实 SSH/数据库。公网蜜罐会很快收到大量自动化扫描，
+这是预期行为。
 
 ---
 
-## 安全最佳实践
+## 支持
 
-### 部署建议
-
-1. **以非 root 用户运行** -- HoneyDew 使用高端口号（均 > 1024），无需 root 权限。创建专用用户运行蜜罐服务：
-
-   ```bash
-   useradd -r -s /sbin/nologin honeydew
-   su -s /bin/bash honeydew -c "./蜜罐"
-   ```
-
-2. **使用高端口映射** -- 若需在标准端口（如 22、80）上运行，使用 iptables 端口转发而非直接绑定：
-
-   ```bash
-   iptables -t nat -A PREROUTING -p tcp --dport 22 -j REDIRECT --to-port 2222
-   iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 9090
-   iptables -t nat -A PREROUTING -p tcp --dport 21 -j REDIRECT --to-port 2121
-   ```
-
-3. **防火墙隔离** -- 蜜罐主机应部署在隔离网段，限制其对内网的访问：
-
-   ```bash
-   # 允许入站连接到蜜罐端口
-   iptables -A INPUT -p tcp -m multiport --dports 9090,2222,2121,2323,2525,3306,6379,5432,1100,1430,5353,8812 -j ACCEPT
-   # 禁止蜜罐主机发起对外连接
-   iptables -A OUTPUT -m owner --uid-owner honeydew -j DROP
-   ```
-
-4. **日志轮转** -- 配置 logrotate 管理审计日志文件：
-
-   ```
-   /path/to/HoneyDew/audit_logs/*.log {
-       daily
-       rotate 30
-       compress
-       missingok
-       notifempty
-   }
-   ```
-
-5. **监控告警** -- 对高严重性审计事件配置实时告警，特别关注：
-
-   - `AUDIT_EVENT_AUTH_SUCCESS` -- 攻击者成功"登录"
-   - `AUDIT_EVENT_EXPLOIT_ATTEMPT` -- 漏洞利用尝试（如 DNS AXFR）
-   - `AUDIT_EVENT_FILE_MODIFY` -- 文件修改尝试
-   - Redis `CONFIG SET`、`SLAVEOF`、`MODULE LOAD` 等高危命令
-
-6. **定期更新** -- 保持蜜罐服务的版本号和横幅信息与当前主流版本一致，避免被攻击者通过过时的版本号识别为蜜罐。
-
----
-
-## 技术实现细节
-
-### 线程模型
-
-HoneyDew 采用 **每连接一线程（thread-per-connection）** 模型，通过自定义信号量 `conn_semaphore_t` 限制最大并发连接数。信号量基于 `pthread_mutex` 和 `pthread_cond` 实现：
-
-- `conn_semaphore_acquire()` -- 当并发连接数达到上限时阻塞等待
-- `conn_semaphore_release()` -- 连接关闭后释放信号量，唤醒等待线程
-- 默认最大并发连接数为 100，可通过 `config_t.max_connections` 配置
-
-### 线程安全
-
-- 会话哈希表 `session_table_t` 使用 `pthread_mutex` 保护所有读写操作
-- 每个 `connection_t` 对象拥有独立的 `pthread_mutex`，保护 TCP 重组缓冲区和状态字段
-- 日志系统使用全局 `pthread_mutex` 序列化所有日志输出
-- 审计系统的环形缓冲区通过 `pthread_mutex` + `pthread_cond` 实现生产者-消费者模式
-
-### 环形缓冲区
-
-审计系统使用固定大小（4096 条记录）的环形缓冲区：
-
-- 协议处理线程作为生产者，通过 `audit_record_event()` 写入记录
-- 独立的刷写线程作为消费者，每秒唤醒一次或被 `pthread_cond_signal` 唤醒
-- 缓冲区满时丢弃新记录并递增 `dropped_records` 计数器
-- 关闭时刷写线程会排空缓冲区中的所有剩余记录
-
-### MySQL 二进制协议
-
-MySQL 蜜罐实现了完整的 MySQL 线协议握手流程：
-
-- 构建符合规范的 `HandshakeV10` 问候包，包含协议版本、服务器版本、连接 ID、认证盐值、能力标志
-- 解析客户端 `HandshakeResponse41` 数据包，提取用户名
-- 返回标准的 `ERR_Packet`（错误码 1045，SQLSTATE 28000）
-- 继续监听后续数据，捕获 `COM_QUERY`（0x03）命令中的 SQL 查询
-
-### PostgreSQL 线协议
-
-PostgreSQL 蜜罐实现了 v3 线协议的认证流程：
-
-- 处理 `SSLRequest`（协议号 80877103），返回 `N` 拒绝 SSL
-- 解析 `StartupMessage`，提取键值对参数中的 `user` 字段
-- 发送 `AuthenticationMD5Password` 消息，附带随机 4 字节盐值
-- 解析客户端 `PasswordMessage`，捕获 MD5 哈希
-- 返回 `ErrorResponse`（FATAL, 28P01）拒绝认证
-
-### libssh 集成
-
-SSH 蜜罐通过 libssh 库实现真实的 SSH 协议交互：
-
-- 使用 `ssh_bind` 绑定 RSA 主机密钥
-- `ssh_handle_key_exchange()` 执行完整的密钥交换（Diffie-Hellman）
-- 通过 `ssh_message_get()` 循环处理认证请求，捕获用户名和密码
-- 第 3 次认证尝试后允许登录，最大化凭据收集
-- 建立 SSH 通道和伪终端，提供交互式 Shell 环境
-- 逐字符处理输入，支持退格、Ctrl+C 等终端控制字符
-
-### SMTP Base64 解码
-
-SMTP 蜜罐实现了完整的 Base64 解码器，用于解析 AUTH PLAIN 和 AUTH LOGIN 中的凭据：
-
-- AUTH LOGIN：分两步接收 Base64 编码的用户名和密码（挑战码 `VXNlcm5hbWU6` = "Username:"，`UGFzc3dvcmQ6` = "Password:"）
-- AUTH PLAIN：解析 `\0authzid\0username\0password` 格式的 Base64 编码数据
-
-### DNS 数据包解析
-
-DNS 蜜罐实现了 TCP DNS 消息的完整解析：
-
-- 自动检测 TCP 帧头（2 字节长度前缀）
-- 解析 DNS 头部（ID、QD 计数）
-- 递归解析域名标签（支持压缩指针 0xC0）
-- 提取查询类型（QTYPE），对 A 记录返回伪造 IP（10.0.2.15），对 AXFR 返回 REFUSED
-- 对其他查询类型返回 SERVFAIL
-
-### Redis RESP 协议解析
-
-Redis 蜜罐实现了双模式命令解析：
-
-- **RESP 数组格式**：解析 `*N\r\n$len\r\ndata\r\n...` 格式的标准 RESP 协议
-- **内联命令格式**：解析空格分隔的简单命令字符串
-- 支持流式解析，通过接收缓冲区累积数据并循环提取完整命令
-- 对 30+ 种 Redis 命令提供仿真响应
-
-### Telnet IAC 处理
-
-Telnet 蜜罐实现了 IAC（Interpret As Command）协商字节的剥离：
-
-- 识别并跳过 3 字节 IAC 命令（WILL/WONT/DO/DONT + 选项）
-- 处理子协商序列（IAC SB ... IAC SE）
-- 处理转义的 0xFF 字面量
-- 使用 IAC WILL ECHO / IAC WONT ECHO 控制密码输入回显
-
----
-
-## 依赖项
-
-| 依赖                    | 版本要求     | 用途                                     |
-| ----------------------- | ------------ | ---------------------------------------- |
-| GCC                     | 支持 C99     | 编译器                                   |
-| libssh                  | >= 0.9       | SSH 协议实现（密钥交换、认证、通道管理） |
-| POSIX Threads (pthread) | POSIX.1-2001 | 多线程并发处理                           |
-| 标准 C 库               | C99          | 套接字、内存管理、字符串处理、时间函数   |
+- 使用问题与缺陷：<https://github.com/ctkqiang/HoneyDew/issues>
+- 安全问题：按 [SECURITY.md](SECURITY.md) 私下报告，不要开公开 issue
+- 生产部署前请阅读[安全设计](#安全设计)和[部署](#部署)两节
 
 ---
 
 ## 许可证
 
-本项目采用 MIT 许可证发布。详见 [LICENSE](LICENSE) 文件。
+MIT，见 [LICENSE](LICENSE)。
 
-```
-MIT License
-
-Copyright (c) 2026 钟智强
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
----
-
----
-
-<div align="center">
-
-<h2>支持</h2>
-
-<p>如果您觉得本项目对您有帮助，欢迎请我喝杯咖啡</p>
-<p><sub>您的支持是我持续维护和改进的动力</sub></p>
-
-<br/>
-
-<strong>微信扫码捐赠</strong><br/><br/>
-<img src="https://raw.gitcode.com/ctkqiang_sr/ctkqiang_sr/raw/main/mm_reward_qrcode_1778988737577.png"
-     alt="微信扫码捐赠"
-     width="240"
-     style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
-
-<br/>
-<br/>
-
----
+ArtexPot 采用 PolyForm Noncommercial 1.0.0；本项目只参考其“诱饵文件”设计
+思路，没有复制其代码或载荷。OpenCanary 采用 GPLv3；本项目只实现配置兼容，
+没有链接或分发其代码。

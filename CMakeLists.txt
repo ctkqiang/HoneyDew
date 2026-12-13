@@ -1,93 +1,29 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.16)
 
 project(HoneyDew
-  VERSION   1.0.0
+  VERSION 2.0.0
   LANGUAGES C
-  DESCRIPTION "多协议高交互蜜罐系统"
+  DESCRIPTION "Multi-protocol honeypot with OpenCanary configuration support"
 )
 
-# ---------------------------------------------------------------------------
-# C 标准
-# ---------------------------------------------------------------------------
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# ---------------------------------------------------------------------------
-# 编译选项（按构建类型区分）
-# ---------------------------------------------------------------------------
-add_compile_options(-Wall -Wextra -Wpedantic)
-
-set(CMAKE_C_FLAGS_DEBUG   "-g -O0 -DDEBUG")
-set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG")
+option(HONEYDEW_ENABLE_SSH "Build the interactive SSH honeypot (libssh)" ON)
+option(HONEYDEW_REQUIRE_SSH "Fail the build when libssh is unavailable" OFF)
+option(HONEYDEW_BUILD_TESTS "Enable the integration smoke test target" ON)
+option(HONEYDEW_BUILD_ATTACK_EMULATOR "Build the attack emulator" ON)
 
 if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release CACHE STRING "构建类型 (Debug/Release)" FORCE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-message(STATUS "[蜜罐] 构建类型: ${CMAKE_BUILD_TYPE}")
-message(STATUS "[蜜罐] C 编译器: ${CMAKE_C_COMPILER}")
-
-# ---------------------------------------------------------------------------
-# 平台检测
-# ---------------------------------------------------------------------------
-if(WIN32)
-  add_definitions(-D_WIN32)
-  set(PLATFORM_LIBS ws2_32)
-else()
-  find_package(Threads REQUIRED)
-  set(PLATFORM_LIBS Threads::Threads)
-endif()
-
-# ---------------------------------------------------------------------------
-# 依赖: libssh
-# ---------------------------------------------------------------------------
-find_package(PkgConfig QUIET)
-
-if(PkgConfig_FOUND)
-  pkg_check_modules(LIBSSH QUIET libssh)
-endif()
-
-if(NOT LIBSSH_FOUND)
-  find_path(LIBSSH_INCLUDE_DIRS
-    NAMES libssh/libssh.h
-    PATHS
-      /opt/homebrew/include
-      /usr/local/include
-      /usr/include
-  )
-  find_library(LIBSSH_LIBRARIES
-    NAMES ssh
-    PATHS
-      /opt/homebrew/lib
-      /usr/local/lib
-      /usr/lib
-  )
-
-  if(LIBSSH_INCLUDE_DIRS AND LIBSSH_LIBRARIES)
-    set(LIBSSH_FOUND TRUE)
-    message(STATUS "[蜜罐] libssh 手动定位: ${LIBSSH_LIBRARIES}")
-  else()
-    message(FATAL_ERROR
-      "[蜜罐] 未找到 libssh。\n"
-      "  macOS:  brew install libssh\n"
-      "  Ubuntu: sudo apt install libssh-dev\n"
-      "  Fedora: sudo dnf install libssh-devel"
-    )
-  endif()
-endif()
-
-message(STATUS "[蜜罐] libssh 头文件: ${LIBSSH_INCLUDE_DIRS}")
-message(STATUS "[蜜罐] libssh 库文件: ${LIBSSH_LIBRARIES}")
-
-# ---------------------------------------------------------------------------
-# 源文件
-# ---------------------------------------------------------------------------
 set(HONEYDEW_SOURCES
   main.c
   src/service/session.c
-  src/service/finite_state.c
   src/service/dispatcher.c
+  src/service/http_honeypot.c
   src/service/ssh_honeypot.c
   src/service/ftp_honeypot.c
   src/service/telnet_honeypot.c
@@ -99,107 +35,197 @@ set(HONEYDEW_SOURCES
   src/service/imap_honeypot.c
   src/service/dns_honeypot.c
   src/service/questdb_honeypot.c
+  src/service/aux_honeypots.c
+  src/service/udp_honeypots.c
+  src/utilities/json.c
+  src/utilities/config.c
   src/utilities/logger.c
   src/utilities/audit.c
+  src/utilities/alerts.c
+  src/utilities/guard.c
+  src/utilities/platform.c
 )
 
 set(HONEYDEW_HEADERS
+  include/alerts.h
   include/audit.h
   include/config.h
   include/connection.h
   include/dispatcher.h
-  include/finite_state.h
+  include/guard.h
+  include/json.h
   include/logger.h
+  include/platform.h
   include/session.h
   include/state.h
 )
 
-# ---------------------------------------------------------------------------
-# 目标: 蜜罐
-# ---------------------------------------------------------------------------
-add_executable(蜜罐 ${HONEYDEW_SOURCES} ${HONEYDEW_HEADERS})
+add_executable(honeydew ${HONEYDEW_SOURCES} ${HONEYDEW_HEADERS})
 
-target_include_directories(蜜罐 PRIVATE
-  ${CMAKE_SOURCE_DIR}/include
-  ${LIBSSH_INCLUDE_DIRS}
+target_include_directories(honeydew PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(蜜罐 PRIVATE
-  ${LIBSSH_LIBRARIES}
-  ${PLATFORM_LIBS}
+target_compile_definitions(honeydew PRIVATE
+  HONEYDEW_VERSION="${PROJECT_VERSION}"
 )
 
-# 设置输出目录（统一到 build 根目录）
-set_target_properties(蜜罐 PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
-  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}
-  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}
-)
-
-# ---------------------------------------------------------------------------
-# SSH 密钥自动生成
-# ---------------------------------------------------------------------------
-set(KEY_DIR  "${CMAKE_BINARY_DIR}/keys")
-set(KEY_PRIV "${KEY_DIR}/ssh_host_rsa_key")
-set(KEY_PUB  "${KEY_PRIV}.pub")
-
-if(WIN32)
-  add_custom_command(
-    OUTPUT  ${KEY_PRIV} ${KEY_PUB}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${KEY_DIR}
-    COMMAND ssh-keygen -t rsa -b 2048 -f ${KEY_PRIV} -N "" -q -C "honeydew"
-    COMMENT "[密钥生成] 正在生成 RSA-2048 SSH 主机密钥 (Windows)..."
+if(MSVC)
+  target_compile_options(honeydew PRIVATE /W4 /std:c11)
+  target_compile_definitions(honeydew PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    WIN32_LEAN_AND_MEAN
+    _WINSOCK_DEPRECATED_NO_WARNINGS
   )
 else()
-  add_custom_command(
-    OUTPUT  ${KEY_PRIV} ${KEY_PUB}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${KEY_DIR}
-    COMMAND chmod 700 ${KEY_DIR}
-    COMMAND ssh-keygen -t rsa -b 2048 -f ${KEY_PRIV} -N "" -q -C "honeydew@蜜罐"
-    COMMAND chmod 600 ${KEY_PRIV}
-    COMMAND chmod 644 ${KEY_PUB}
-    COMMENT "[密钥生成] 正在生成 RSA-2048 SSH 主机密钥..."
-  )
+  target_compile_options(honeydew PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_custom_target(ssh_keys DEPENDS ${KEY_PRIV})
-add_dependencies(蜜罐 ssh_keys)
-
-# 构建后复制密钥到源码目录的 keys/（运行时需要）
-add_custom_command(TARGET 蜜罐 POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_SOURCE_DIR}/keys
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KEY_PRIV} ${CMAKE_SOURCE_DIR}/keys/
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KEY_PUB}  ${CMAKE_SOURCE_DIR}/keys/
-  COMMENT "[密钥部署] 复制密钥到 ${CMAKE_SOURCE_DIR}/keys/"
-)
+if(UNIX AND NOT APPLE)
+  target_compile_definitions(honeydew PRIVATE _GNU_SOURCE _DEFAULT_SOURCE)
+endif()
 
 # ---------------------------------------------------------------------------
-# 安装规则
+# Platform libraries
+# ---------------------------------------------------------------------------
+if(WIN32)
+  target_compile_definitions(honeydew PRIVATE _WIN32_WINNT=0x0601)
+  target_link_libraries(honeydew PRIVATE ws2_32 bcrypt)
+else()
+  find_package(Threads REQUIRED)
+  target_link_libraries(honeydew PRIVATE Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
+# SSH support
+# ---------------------------------------------------------------------------
+if(HONEYDEW_ENABLE_SSH)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(LIBSSH QUIET libssh)
+  endif()
+
+  if(NOT LIBSSH_FOUND)
+    find_path(LIBSSH_INCLUDE_DIRS
+      NAMES libssh/libssh.h
+      PATHS
+        /opt/homebrew/include
+        /usr/local/include
+        /usr/include
+    )
+    find_library(LIBSSH_LIBRARIES
+      NAMES ssh
+      PATHS
+        /opt/homebrew/lib
+        /usr/local/lib
+        /usr/lib
+    )
+    if(LIBSSH_INCLUDE_DIRS AND LIBSSH_LIBRARIES)
+      set(LIBSSH_FOUND TRUE)
+    endif()
+  endif()
+
+  if(LIBSSH_FOUND)
+    target_compile_definitions(honeydew PRIVATE HONEYDEW_WITH_SSH=1)
+    target_include_directories(honeydew PRIVATE ${LIBSSH_INCLUDE_DIRS})
+    if(LIBSSH_LIBRARY_DIRS)
+      target_link_directories(honeydew PRIVATE ${LIBSSH_LIBRARY_DIRS})
+    endif()
+    target_link_libraries(honeydew PRIVATE ${LIBSSH_LIBRARIES})
+    if(NOT MSVC)
+      target_compile_options(honeydew PRIVATE -Wno-deprecated-declarations)
+    endif()
+    message(STATUS "HoneyDew: libssh found, interactive SSH enabled")
+  elseif(HONEYDEW_REQUIRE_SSH)
+    message(FATAL_ERROR
+      "libssh was not found. Install libssh development headers or set "
+      "HONEYDEW_ENABLE_SSH=OFF.")
+  else()
+    message(WARNING
+      "libssh was not found. The SSH listener will run in banner-only mode.")
+  endif()
+else()
+  message(STATUS "HoneyDew: interactive SSH disabled (banner-only listener)")
+endif()
+
+
+# ---------------------------------------------------------------------------
+# Attack emulator (authorized self-test)
+# ---------------------------------------------------------------------------
+if(HONEYDEW_BUILD_ATTACK_EMULATOR)
+  add_executable(attack-emulator
+    tools/attack.c
+    src/utilities/platform.c
+    src/utilities/json.c
+  )
+  target_include_directories(attack-emulator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  if(MSVC)
+    target_compile_options(attack-emulator PRIVATE /W4 /std:c11)
+  else()
+    target_compile_options(attack-emulator PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  if(WIN32)
+    target_compile_definitions(attack-emulator PRIVATE _WIN32_WINNT=0x0601)
+    target_link_libraries(attack-emulator PRIVATE ws2_32 bcrypt)
+  else()
+    if(UNIX AND NOT APPLE)
+      target_compile_definitions(attack-emulator PRIVATE _GNU_SOURCE _DEFAULT_SOURCE)
+    endif()
+    target_link_libraries(attack-emulator PRIVATE Threads::Threads)
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Install rules
 # ---------------------------------------------------------------------------
 include(GNUInstallDirs)
 
-install(TARGETS 蜜罐
+install(TARGETS honeydew
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
-install(DIRECTORY ${KEY_DIR}/
-  DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/honeydew/keys
-  FILE_PERMISSIONS OWNER_READ OWNER_WRITE
-  DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+install(FILES config/honeydew.json config/honeydew.production.json
+  DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/honeydew
 )
 
-install(FILES ${HONEYDEW_HEADERS}
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/honeydew
-)
+foreach(header IN LISTS HONEYDEW_HEADERS)
+  install(FILES ${header} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/honeydew)
+endforeach()
+
+if(UNIX AND NOT APPLE)
+  install(FILES deploy/honeydew.service
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system
+  )
+endif()
 
 # ---------------------------------------------------------------------------
-# 信息摘要
+# Smoke test target
 # ---------------------------------------------------------------------------
-message(STATUS "")
-message(STATUS "========================================")
-message(STATUS "  HoneyDew v${PROJECT_VERSION}")
-message(STATUS "  构建类型:   ${CMAKE_BUILD_TYPE}")
-message(STATUS "  安装前缀:   ${CMAKE_INSTALL_PREFIX}")
-message(STATUS "  密钥目录:   ${KEY_DIR}")
-message(STATUS "========================================")
-message(STATUS "")
+if(HONEYDEW_BUILD_TESTS)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_custom_target(smoke
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.py
+              $<TARGET_FILE:honeydew>
+      DEPENDS honeydew
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      COMMENT "Running HoneyDew integration smoke test"
+      USES_TERMINAL
+    )
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Packaging
+# ---------------------------------------------------------------------------
+set(CPACK_PACKAGE_NAME "honeydew")
+set(CPACK_PACKAGE_VENDOR "HoneyDew")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_GENERATOR "TGZ;ZIP")
+include(CPack)
+
+message(STATUS "HoneyDew ${PROJECT_VERSION}: build type ${CMAKE_BUILD_TYPE}")

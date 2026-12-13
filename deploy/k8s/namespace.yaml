@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: honeydew
+  labels:
+    app.kubernetes.io/name: honeydew
+    # hostNetwork + hostPath are intentional for a canary DaemonSet.
+    # Run this namespace on dedicated nodes, not a shared tenant namespace.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: baseline

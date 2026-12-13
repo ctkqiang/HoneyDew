@@ -1,0 +1,11 @@
+{
+  "cluster": "honeydew-canary",
+  "serviceName": "honeydew",
+  "taskDefinition": "honeydew",
+  "launchType": "EC2",
+  "schedulingStrategy": "DAEMON",
+  "deploymentConfiguration": {
+    "maximumPercent": 100,
+    "minimumHealthyPercent": 0
+  }
+}

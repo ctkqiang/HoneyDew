@@ -1,36 +1,31 @@
-/**
- * Copyright (c) 2026 钟智强
- * All rights reserved.
+/* SPDX-License-Identifier: MIT
  *
- * PostgreSQL 14.10 蜜罐服务
- * 模拟 PostgreSQL 线协议，使用 MD5 密码认证捕获凭据。
+ * PostgreSQL listener.
  */
-
 #include "../../include/audit.h"
 #include "../../include/config.h"
 #include "../../include/connection.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
-#include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #define PG_RECV_BUFFER_SIZE 4096
 #define PG_PROTOCOL_VERSION_3 196608
 #define PG_AUTH_MD5 5
 #define PG_SALT_LEN 4
 
-static void pg_generate_session_id(char *buf, size_t len, int fd) {
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME, &ts);
-  snprintf(buf, len, "pg_%d_%ld_%ld", fd, ts.tv_sec, ts.tv_nsec);
+static void pg_generate_session_id(char *buf, size_t len, hd_socket_t fd) {
+  char identifier[AUDIT_MAX_SESSION_ID_LEN];
+  (void)fd;
+  audit_generate_session_id(identifier, sizeof(identifier));
+  snprintf(buf, len, "pg-%s", identifier);
 }
 
-static int pg_parse_startup_username(const unsigned char *buf, ssize_t n,
+static int pg_parse_startup_username(const unsigned char *buf, hd_ssize_t n,
                                      char *username, size_t usize) {
   if (n <= 8)
     return -1;
@@ -65,7 +60,7 @@ static int pg_parse_startup_username(const unsigned char *buf, ssize_t n,
   return -1;
 }
 
-static void pg_send_auth_md5(int fd, const unsigned char salt[PG_SALT_LEN]) {
+static void pg_send_auth_md5(hd_socket_t fd, const unsigned char salt[PG_SALT_LEN]) {
   unsigned char pkt[13];
   pkt[0] = 'R';
   uint32_t body_len = htonl(12);
@@ -73,10 +68,10 @@ static void pg_send_auth_md5(int fd, const unsigned char salt[PG_SALT_LEN]) {
   uint32_t method = htonl(PG_AUTH_MD5);
   memcpy(pkt + 5, &method, 4);
   memcpy(pkt + 9, salt, PG_SALT_LEN);
-  send(fd, pkt, sizeof(pkt), 0);
+  hd_send(fd, pkt, sizeof(pkt));
 }
 
-static void pg_send_error_response(int fd, const char *severity,
+static void pg_send_error_response(hd_socket_t fd, const char *severity,
                                    const char *code, const char *message) {
   unsigned char pkt[512];
   size_t pos = 0;
@@ -110,15 +105,15 @@ static void pg_send_error_response(int fd, const char *severity,
   uint32_t body = htonl((uint32_t)(pos - 1));
   memcpy(pkt + len_offset, &body, 4);
 
-  send(fd, pkt, pos, 0);
+  hd_send(fd, pkt, pos);
 }
 
 void run_postgresql_service(connection_t *conn) {
-  char session_id[AUDIT_MAX_SESSION_ID_LEN];
+  char session_id[128];
   pg_generate_session_id(session_id, sizeof(session_id),
                          conn->socket_file_descriptor);
 
-  UTILITIES_LOG_INFO("[PostgreSQL蜜罐] 新连接建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[postgresql] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port,
                      conn->socket_file_descriptor);
 
@@ -126,16 +121,16 @@ void run_postgresql_service(connection_t *conn) {
                           conn->remote_port, session_id);
 
   unsigned char buf[PG_RECV_BUFFER_SIZE];
-  ssize_t n = recv(conn->socket_file_descriptor, buf, sizeof(buf), 0);
+  hd_ssize_t n = hd_recv(conn->socket_file_descriptor, buf, sizeof(buf));
 
   if (n <= 0) {
-    UTILITIES_LOG_WARN("[PostgreSQL蜜罐] 未收到启动消息: %s:%d",
+    UTILITIES_LOG_WARN("[postgresql] no startup packet: %s:%d",
                        conn->remote_ip, conn->remote_port);
     goto pg_cleanup;
   }
 
   if (n < 8) {
-    UTILITIES_LOG_WARN("[PostgreSQL蜜罐] 启动消息过短 (%zd 字节): %s:%d", n,
+    UTILITIES_LOG_WARN("[postgresql] startup packet too short (%zd bytes): %s:%d", n,
                        conn->remote_ip, conn->remote_port);
     goto pg_cleanup;
   }
@@ -146,18 +141,18 @@ void run_postgresql_service(connection_t *conn) {
                        ((uint32_t)buf[6] << 8) | (uint32_t)buf[7];
 
   UTILITIES_LOG_DEBUG(
-      "[PostgreSQL蜜罐] 启动消息: 长度=%u 协议版本=%u 来自 %s:%d", msg_len,
+      "[postgresql] startup packet: length=%u protocol=%u from %s:%d", msg_len,
       proto_ver, conn->remote_ip, conn->remote_port);
 
   if (proto_ver == 80877103) {
-    UTILITIES_LOG_INFO("[PostgreSQL蜜罐] 收到 SSLRequest，拒绝 SSL: %s:%d",
+    UTILITIES_LOG_INFO("[postgresql] SSLRequest received, SSL rejected: %s:%d",
                        conn->remote_ip, conn->remote_port);
     const char ssl_deny = 'N';
-    send(conn->socket_file_descriptor, &ssl_deny, 1, 0);
+    hd_send(conn->socket_file_descriptor, &ssl_deny, 1);
 
-    n = recv(conn->socket_file_descriptor, buf, sizeof(buf), 0);
+    n = hd_recv(conn->socket_file_descriptor, buf, sizeof(buf));
     if (n <= 8) {
-      UTILITIES_LOG_WARN("[PostgreSQL蜜罐] SSL 拒绝后未收到启动消息: %s:%d",
+      UTILITIES_LOG_WARN("[postgresql] no startup packet after SSL rejection: %s:%d",
                          conn->remote_ip, conn->remote_port);
       goto pg_cleanup;
     }
@@ -167,7 +162,7 @@ void run_postgresql_service(connection_t *conn) {
   }
 
   if (proto_ver != PG_PROTOCOL_VERSION_3) {
-    UTILITIES_LOG_WARN("[PostgreSQL蜜罐] 不支持的协议版本 %u: %s:%d", proto_ver,
+    UTILITIES_LOG_WARN("[postgresql] unsupported protocol version %u: %s:%d", proto_ver,
                        conn->remote_ip, conn->remote_port);
     pg_send_error_response(conn->socket_file_descriptor, "FATAL", "08004",
                            "unsupported protocol version");
@@ -177,7 +172,7 @@ void run_postgresql_service(connection_t *conn) {
   char username[256] = {0};
   pg_parse_startup_username(buf, n, username, sizeof(username));
 
-  UTILITIES_LOG_INFO("[PostgreSQL蜜罐] 启动参数: 用户=\"%s\" 来自 %s:%d",
+  UTILITIES_LOG_INFO("[postgresql] startup parameters: user=\"%s\" from %s:%d",
                      username, conn->remote_ip, conn->remote_port);
 
   unsigned char salt[PG_SALT_LEN];
@@ -188,7 +183,7 @@ void run_postgresql_service(connection_t *conn) {
   pg_send_auth_md5(conn->socket_file_descriptor, salt);
 
   memset(buf, 0, sizeof(buf));
-  n = recv(conn->socket_file_descriptor, buf, sizeof(buf), 0);
+  n = hd_recv(conn->socket_file_descriptor, buf, sizeof(buf));
 
   if (n > 5 && buf[0] == 'p') {
     char password_hash[256] = {0};
@@ -199,7 +194,7 @@ void run_postgresql_service(connection_t *conn) {
     password_hash[pw_len] = '\0';
 
     UTILITIES_LOG_WARN(
-        "[PostgreSQL蜜罐] 捕获认证凭据: 用户=\"%s\" MD5哈希=\"%s\" 来自 %s:%d",
+        "[postgresql] credential captured: user=\"%s\" md5=\"%s\" from %s:%d",
         username, password_hash, conn->remote_ip, conn->remote_port);
 
     audit_record_auth(&g_audit, POSTGRESQL_PROTOCOL, conn->remote_ip,
@@ -212,15 +207,14 @@ void run_postgresql_service(connection_t *conn) {
     pg_send_error_response(conn->socket_file_descriptor, "FATAL", "28P01",
                            err_msg);
   } else {
-    UTILITIES_LOG_WARN("[PostgreSQL蜜罐] 未收到密码响应: %s:%d",
+    UTILITIES_LOG_WARN("[postgresql] no password response: %s:%d",
                        conn->remote_ip, conn->remote_port);
   }
 
 pg_cleanup:
-  UTILITIES_LOG_INFO("[PostgreSQL蜜罐] 会话结束: %s:%d", conn->remote_ip,
+  UTILITIES_LOG_INFO("[postgresql] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 
   audit_record_disconnect(&g_audit, POSTGRESQL_PROTOCOL, conn->remote_ip,
                           conn->remote_port, session_id);
-  close(conn->socket_file_descriptor);
 }

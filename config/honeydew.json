@@ -1,0 +1,108 @@
+{
+  "device": {
+    "name": "honeydew-01"
+  },
+  "profile": "dev",
+  "bind": "0.0.0.0",
+  "max_connections": 512,
+  "max_connections_per_ip": 32,
+  "idle_timeout": 60,
+  "ssh_host_key": "keys/ssh_host_rsa_key",
+  "log": {
+    "level": "info",
+    "json": false,
+    "console": true,
+    "color": "auto",
+    "file": ""
+  },
+  "audit": {
+    "enabled": true,
+    "dir": "logs/audit",
+    "capture_credentials": true
+  },
+  "alerts": {
+    "webhook": {
+      "url": "",
+      "token": "",
+      "min_severity": "high"
+    },
+    "syslog": {
+      "host": "",
+      "port": 514,
+      "min_severity": "high"
+    }
+  },
+  "canary": {
+    "http_token": "",
+    "http_path": "/canary",
+    "dns_zone": ""
+  },
+  "allowlist": [],
+  "services": {
+    "http": {
+      "enabled": true,
+      "port": 8080,
+      "persona": "apache"
+    },
+    "ssh": {
+      "enabled": true,
+      "port": 2222,
+      "persona": "ubuntu"
+    },
+    "ftp": {
+      "enabled": true,
+      "port": 2121,
+      "persona": "vsftpd"
+    },
+    "telnet": {
+      "enabled": true,
+      "port": 2323,
+      "persona": "busybox"
+    },
+    "mysql": {
+      "enabled": true,
+      "port": 13306,
+      "persona": "mysql57"
+    },
+    "redis": {
+      "enabled": true,
+      "port": 16379,
+      "persona": "redis6"
+    },
+    "postgresql": {
+      "enabled": true,
+      "port": 15432,
+      "persona": "postgres14"
+    },
+    "vnc": {
+      "enabled": true,
+      "port": 5901,
+      "persona": "realvnc"
+    },
+    "socks5": {
+      "enabled": true,
+      "port": 11080,
+      "persona": "socks5"
+    },
+    "mqtt": {
+      "enabled": true,
+      "port": 11883,
+      "persona": "mosquitto"
+    },
+    "mssql": {
+      "enabled": true,
+      "port": 11433,
+      "persona": "sql2019"
+    },
+    "smb": {
+      "enabled": true,
+      "port": 14450,
+      "persona": "samba4"
+    },
+    "memcached": {
+      "enabled": true,
+      "port": 21211,
+      "persona": "memcached"
+    }
+  }
+}

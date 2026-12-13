@@ -1,12 +1,12 @@
+#include "../../include/audit.h"
 #include "../../include/connection.h"
 #include "../../include/logger.h"
+#include "../../include/platform.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 
 #define SMTP_BANNER "220 mail.honeydew.local ESMTP Postfix (Ubuntu)\r\n"
 #define SMTP_BUF_SIZE 4096
@@ -83,19 +83,19 @@ static int base64_decode(const char *input, char *output, size_t out_size) {
   return (int)out_idx;
 }
 
-static int smtp_send(int fd, const char *data) {
+static int smtp_send(hd_socket_t fd, const char *data) {
   size_t len = strlen(data);
-  ssize_t sent = send(fd, data, len, 0);
-  return (sent == (ssize_t)len) ? 0 : -1;
+  hd_ssize_t sent = hd_send(fd, data, len);
+  return (sent == (hd_ssize_t)len) ? 0 : -1;
 }
 
-static int smtp_recv_line(int fd, char *buf, size_t buf_size) {
+static int smtp_recv_line(hd_socket_t fd, char *buf, size_t buf_size) {
   size_t pos = 0;
   memset(buf, 0, buf_size);
 
   while (pos < buf_size - 1) {
     char c;
-    ssize_t n = recv(fd, &c, 1, 0);
+    hd_ssize_t n = hd_recv(fd, &c, 1);
     if (n <= 0)
       return -1;
 
@@ -117,7 +117,8 @@ static void smtp_strip_crlf(char *line) {
     line[--len] = '\0';
 }
 
-static void smtp_handle_auth_login(int fd, connection_t *conn) {
+static void smtp_handle_auth_login(hd_socket_t fd, connection_t *conn,
+                                   const char *session_id) {
   char line[SMTP_BUF_SIZE];
 
   if (smtp_send(fd, SMTP_AUTH_USERNAME_CHALLENGE) < 0)
@@ -127,7 +128,7 @@ static void smtp_handle_auth_login(int fd, connection_t *conn) {
     return;
 
   smtp_strip_crlf(line);
-  UTILITIES_LOG_WARN("[SMTP蜜罐] AUTH LOGIN 用户名(base64): \"%s\" 来自 %s:%d",
+  UTILITIES_LOG_WARN("[smtp] AUTH LOGIN username (base64): \"%s\" from %s:%d",
                      line, conn->remote_ip, conn->remote_port);
 
   char username[SMTP_BUF_SIZE];
@@ -140,21 +141,24 @@ static void smtp_handle_auth_login(int fd, connection_t *conn) {
     return;
 
   smtp_strip_crlf(line);
-  UTILITIES_LOG_WARN("[SMTP蜜罐] AUTH LOGIN 密码(base64): \"%s\" 来自 %s:%d",
+  UTILITIES_LOG_WARN("[smtp] AUTH LOGIN password (base64): \"%s\" from %s:%d",
                      line, conn->remote_ip, conn->remote_port);
 
   char password[SMTP_BUF_SIZE];
   base64_decode(line, password, sizeof(password));
 
   UTILITIES_LOG_WARN(
-      "[SMTP蜜罐] 捕获凭据: 用户=\"%s\" 密码=\"%s\" 来自 %s:%d", username,
+      "[smtp] credential captured: user=\"%s\" pass=\"%s\" from %s:%d", username,
       password, conn->remote_ip, conn->remote_port);
+  audit_record_auth(&g_audit, SMTP_PROTOCOL, conn->remote_ip,
+                    conn->remote_port, session_id, username, password, 0);
 
   smtp_send(fd, SMTP_AUTH_FAILED);
 }
 
-static void smtp_handle_auth_plain(int fd, const char *arg,
-                                   connection_t *conn) {
+static void smtp_handle_auth_plain(hd_socket_t fd, const char *arg,
+                                   connection_t *conn,
+                                   const char *session_id) {
   char decoded[SMTP_BUF_SIZE];
   char auth_data[SMTP_BUF_SIZE];
 
@@ -173,7 +177,7 @@ static void smtp_handle_auth_plain(int fd, const char *arg,
     auth_data[sizeof(auth_data) - 1] = '\0';
   }
 
-  UTILITIES_LOG_WARN("[SMTP蜜罐] AUTH PLAIN (base64): \"%s\" 来自 %s:%d",
+  UTILITIES_LOG_WARN("[smtp] AUTH PLAIN (base64): \"%s\" from %s:%d",
                      auth_data, conn->remote_ip, conn->remote_port);
 
   int decoded_len = base64_decode(auth_data, decoded, sizeof(decoded));
@@ -196,14 +200,16 @@ static void smtp_handle_auth_plain(int fd, const char *arg,
   }
 
   UTILITIES_LOG_WARN(
-      "[SMTP蜜罐] 捕获凭据(PLAIN): 用户=\"%s\" 密码=\"%s\" 来自 %s:%d",
+      "[smtp] credential captured (PLAIN): user=\"%s\" pass=\"%s\" from %s:%d",
       username, password, conn->remote_ip, conn->remote_port);
+  audit_record_auth(&g_audit, SMTP_PROTOCOL, conn->remote_ip,
+                    conn->remote_port, session_id, username, password, 0);
 
   (void)authzid;
   smtp_send(fd, SMTP_AUTH_FAILED);
 }
 
-static void smtp_handle_data(int fd, connection_t *conn) {
+static void smtp_handle_data(hd_socket_t fd, connection_t *conn) {
   if (smtp_send(fd, SMTP_DATA_START) < 0)
     return;
 
@@ -239,22 +245,25 @@ static void smtp_handle_data(int fd, connection_t *conn) {
   }
 
   UTILITIES_LOG_WARN(
-      "[SMTP蜜罐] 邮件内容 (%zu 字节) 来自 %s:%d: \"%.400s\"", data_len,
+      "[smtp] mail data (%zu bytes) from %s:%d: \"%.400s\"", data_len,
       conn->remote_ip, conn->remote_port, summary);
 
   smtp_send(fd, SMTP_DATA_QUEUED);
 }
 
 void run_smtp_service(connection_t *conn) {
-  int fd = conn->socket_file_descriptor;
+  hd_socket_t fd = conn->socket_file_descriptor;
+  char session_id[AUDIT_MAX_SESSION_ID_LEN];
+  audit_generate_session_id(session_id, sizeof(session_id));
+  audit_record_connection(&g_audit, SMTP_PROTOCOL, conn->remote_ip,
+                          conn->remote_port, session_id);
 
-  UTILITIES_LOG_INFO("[SMTP蜜罐] 新会话建立: %s:%d (套接字=%d)",
+  UTILITIES_LOG_INFO("[smtp] new connection: %s:%d (socket=%d)",
                      conn->remote_ip, conn->remote_port, fd);
 
   if (smtp_send(fd, SMTP_BANNER) < 0) {
-    UTILITIES_LOG_ERROR("[SMTP蜜罐] 发送横幅失败: %s:%d", conn->remote_ip,
+    UTILITIES_LOG_ERROR("[smtp] banner send failed: %s:%d", conn->remote_ip,
                         conn->remote_port);
-    close(fd);
     return;
   }
 
@@ -266,73 +275,77 @@ void run_smtp_service(connection_t *conn) {
     if (strlen(line) == 0)
       continue;
 
-    UTILITIES_LOG_WARN("[SMTP蜜罐] 收到命令: \"%s\" 来自 %s:%d", line,
+    UTILITIES_LOG_WARN("[smtp] command: \"%s\" from %s:%d", line,
                        conn->remote_ip, conn->remote_port);
+    audit_record_command(&g_audit, SMTP_PROTOCOL, conn->remote_ip,
+                         conn->remote_port, session_id, line);
 
-    if (strncasecmp(line, "EHLO", 4) == 0 ||
-        strncasecmp(line, "HELO", 4) == 0) {
+    if (hd_strncasecmp(line, "EHLO", 4) == 0 ||
+        hd_strncasecmp(line, "HELO", 4) == 0) {
       char *domain = line + 4;
       while (*domain == ' ')
         domain++;
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 客户端标识: \"%s\" 来自 %s:%d", domain,
+      UTILITIES_LOG_WARN("[smtp] client identity: \"%s\" from %s:%d", domain,
                          conn->remote_ip, conn->remote_port);
       smtp_send(fd, SMTP_EHLO_RESPONSE);
 
-    } else if (strncasecmp(line, "AUTH LOGIN", 10) == 0) {
-      smtp_handle_auth_login(fd, conn);
+    } else if (hd_strncasecmp(line, "AUTH LOGIN", 10) == 0) {
+      smtp_handle_auth_login(fd, conn, session_id);
 
-    } else if (strncasecmp(line, "AUTH PLAIN", 10) == 0) {
+    } else if (hd_strncasecmp(line, "AUTH PLAIN", 10) == 0) {
       char *arg = line + 10;
       while (*arg == ' ')
         arg++;
-      smtp_handle_auth_plain(fd, (*arg != '\0') ? arg : NULL, conn);
+      smtp_handle_auth_plain(fd, (*arg != '\0') ? arg : NULL, conn,
+                             session_id);
 
-    } else if (strncasecmp(line, "MAIL FROM:", 10) == 0) {
+    } else if (hd_strncasecmp(line, "MAIL FROM:", 10) == 0) {
       char *sender = line + 10;
       while (*sender == ' ')
         sender++;
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 发件人: \"%s\" 来自 %s:%d", sender,
+      UTILITIES_LOG_WARN("[smtp] sender: \"%s\" from %s:%d", sender,
                          conn->remote_ip, conn->remote_port);
       smtp_send(fd, SMTP_MAIL_OK);
 
-    } else if (strncasecmp(line, "RCPT TO:", 8) == 0) {
+    } else if (hd_strncasecmp(line, "RCPT TO:", 8) == 0) {
       char *recipient = line + 8;
       while (*recipient == ' ')
         recipient++;
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 收件人: \"%s\" 来自 %s:%d", recipient,
+      UTILITIES_LOG_WARN("[smtp] recipient: \"%s\" from %s:%d", recipient,
                          conn->remote_ip, conn->remote_port);
       smtp_send(fd, SMTP_RCPT_OK);
 
-    } else if (strncasecmp(line, "DATA", 4) == 0) {
+    } else if (hd_strncasecmp(line, "DATA", 4) == 0) {
       smtp_handle_data(fd, conn);
 
-    } else if (strncasecmp(line, "VRFY", 4) == 0) {
+    } else if (hd_strncasecmp(line, "VRFY", 4) == 0) {
       char *user = line + 4;
       while (*user == ' ')
         user++;
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 验证用户: \"%s\" 来自 %s:%d", user,
+      UTILITIES_LOG_WARN("[smtp] VRFY: \"%s\" from %s:%d", user,
                          conn->remote_ip, conn->remote_port);
       smtp_send(fd, SMTP_VRFY_OK);
 
-    } else if (strncasecmp(line, "RSET", 4) == 0) {
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 会话重置 来自 %s:%d", conn->remote_ip,
+    } else if (hd_strncasecmp(line, "RSET", 4) == 0) {
+      UTILITIES_LOG_WARN("[smtp] session reset from %s:%d", conn->remote_ip,
                          conn->remote_port);
       smtp_send(fd, SMTP_RSET_OK);
 
-    } else if (strncasecmp(line, "QUIT", 4) == 0) {
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 客户端退出: %s:%d", conn->remote_ip,
+    } else if (hd_strncasecmp(line, "QUIT", 4) == 0) {
+      UTILITIES_LOG_WARN("[smtp] client quit: %s:%d", conn->remote_ip,
                          conn->remote_port);
       smtp_send(fd, SMTP_QUIT_OK);
       break;
 
     } else {
-      UTILITIES_LOG_WARN("[SMTP蜜罐] 未知命令: \"%s\" 来自 %s:%d", line,
+      UTILITIES_LOG_WARN("[smtp] unknown command: \"%s\" from %s:%d", line,
                          conn->remote_ip, conn->remote_port);
       smtp_send(fd, SMTP_UNKNOWN_CMD);
     }
   }
 
-  close(fd);
-  UTILITIES_LOG_INFO("[SMTP蜜罐] 会话已关闭: %s:%d", conn->remote_ip,
+  audit_record_disconnect(&g_audit, SMTP_PROTOCOL, conn->remote_ip,
+                          conn->remote_port, session_id);
+  UTILITIES_LOG_INFO("[smtp] session closed: %s:%d", conn->remote_ip,
                      conn->remote_port);
 }

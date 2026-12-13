@@ -10,7 +10,7 @@ assignees: ctkqiang
 请清晰简洁地描述该缺陷。
 
 **复现步骤**
-1. 启动蜜罐 `make run`
+1. 构建并启动 `make build && ./build/honeydew --config config/honeydew.json`
 2. 连接到端口 '...'
 3. 执行命令 '...'
 4. 观察到错误
@@ -32,7 +32,8 @@ assignees: ctkqiang
  - 操作系统: [例如 macOS 14.0, Ubuntu 22.04]
  - 编译器: [例如 GCC 13.2, Clang 15]
  - libssh 版本: [例如 0.12.0]
- - HoneyDew 版本: [例如 1.0.0]
+ - HoneyDew 版本: [例如 2.0.0]
+- 构建方式: [CMake / make / Docker / 预编译]
 
 **补充说明**
 请添加任何其他有助于理解该缺陷的上下文信息。

@@ -1,9 +1,4 @@
-# =============================================================================
-# HoneyDew 跨平台编译工作流
-# 支持 macOS、Ubuntu、Windows 三平台自动编译与产物归档
-# =============================================================================
-
-name: 跨平台编译
+name: CI
 
 on:
   push:
@@ -12,201 +7,110 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
-env:
-  BUILD_TYPE: Release
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # ===========================================================================
-  # macOS 编译
-  # ===========================================================================
-  compile-macos:
-    name: 编译 - macOS
-    runs-on: macos-latest
-
+  ubuntu:
+    name: Ubuntu
+    runs-on: ubuntu-24.04
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装依赖
-        run: |
-          brew install libssh cmake pkg-config
-
-      - name: 代码质量检查
-        run: |
-          echo "::group::检查源文件编码与格式"
-          # 验证所有 .c/.h 文件语法正确性（预处理检查）
-          for f in main.c src/service/*.c src/utilities/*.c; do
-            gcc -std=c99 -fsyntax-only \
-              -I./include \
-              -I$(brew --prefix libssh)/include \
-              "$f" 2>&1 && echo "[通过] $f" || echo "::error::[失败] $f"
-          done
-          echo "::endgroup::"
-
-      - name: 配置 CMake
-        run: |
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DCMAKE_C_COMPILER=gcc
-
-      - name: 编译
-        run: |
-          cmake --build build --config ${{ env.BUILD_TYPE }} -j$(sysctl -n hw.ncpu)
-
-      - name: 验证构建产物
-        run: |
-          echo "::group::构建产物检查"
-          ls -la build/蜜罐
-          file build/蜜罐
-          echo "---"
-          ls -la build/keys/
-          echo "::endgroup::"
-
-      - name: 上传构建产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: honeydew-macos
-          path: |
-            build/蜜罐
-            build/keys/
-          retention-days: 30
-
-  # ===========================================================================
-  # Ubuntu 编译
-  # ===========================================================================
-  compile-ubuntu:
-    name: 编译 - Ubuntu
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装依赖
+      - uses: actions/checkout@v4
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            pkg-config \
-            libssh-dev
-
-      - name: 代码质量检查
+          sudo apt-get install -y build-essential cmake pkg-config libssh-dev python3
+      - name: Build
         run: |
-          echo "::group::检查源文件编码与格式"
-          for f in main.c src/service/*.c src/utilities/*.c; do
-            gcc -std=c99 -fsyntax-only \
-              -I./include \
-              $(pkg-config --cflags libssh 2>/dev/null) \
-              "$f" 2>&1 && echo "[通过] $f" || echo "::error::[失败] $f"
-          done
-          echo "::endgroup::"
-
-      - name: 配置 CMake
-        run: |
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
-
-      - name: 编译
-        run: |
-          cmake --build build --config ${{ env.BUILD_TYPE }} -j$(nproc)
-
-      - name: 验证构建产物
-        run: |
-          echo "::group::构建产物检查"
-          ls -la build/蜜罐
-          file build/蜜罐
-          ldd build/蜜罐 || true
-          echo "---"
-          ls -la build/keys/
-          echo "::endgroup::"
-
-      - name: 上传构建产物
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Smoke test
+        run: python3 tests/smoke.py build/honeydew
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: honeydew-ubuntu
-          path: |
-            build/蜜罐
-            build/keys/
-          retention-days: 30
+          name: honeydew-linux-x86_64
+          path: build/honeydew
+          retention-days: 14
 
-  # ===========================================================================
-  # Windows 编译
-  # ===========================================================================
-  compile-windows:
-    name: 编译 - Windows
-    runs-on: windows-latest
-
+  macos:
+    name: macOS
+    runs-on: macos-14
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装依赖 (vcpkg)
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install libssh cmake pkg-config
+      - name: Build
         run: |
-          vcpkg install libssh:x64-windows
-          echo "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" >> $env:GITHUB_ENV
-
-      - name: 配置 CMake
-        run: |
-          cmake -B build `
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} `
-            -DCMAKE_TOOLCHAIN_FILE="$env:CMAKE_TOOLCHAIN_FILE" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows
-
-      - name: 编译
-        run: |
-          cmake --build build --config ${{ env.BUILD_TYPE }} -j $env:NUMBER_OF_PROCESSORS
-
-      - name: 验证构建产物
-        shell: pwsh
-        run: |
-          Write-Host "::group::构建产物检查"
-          $binaries = Get-ChildItem -Path build -Recurse -Include "*.exe"
-          if ($binaries.Count -eq 0) {
-            Write-Host "::error::未找到编译产物 (.exe)"
-            exit 1
-          }
-          foreach ($bin in $binaries) {
-            Write-Host "[产物] $($bin.FullName) ($([math]::Round($bin.Length / 1KB, 1)) KB)"
-          }
-          Write-Host "::endgroup::"
-
-      - name: 上传构建产物
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Smoke test
+        run: python3 tests/smoke.py build/honeydew
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: honeydew-windows
-          path: |
-            build/${{ env.BUILD_TYPE }}/*.exe
-            build/keys/
-          retention-days: 30
+          name: honeydew-macos-arm64
+          path: build/honeydew
+          retention-days: 14
 
-  # ===========================================================================
-  # 构建状态汇总
-  # ===========================================================================
-  build-summary:
-    name: 构建汇总
-    runs-on: ubuntu-latest
-    needs: [compile-macos, compile-ubuntu, compile-windows]
-    if: always()
-
+  windows:
+    name: Windows (MSYS2)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
-      - name: 检查构建结果
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-libssh
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+      - name: Build
         run: |
-          echo "========================================="
-          echo "  HoneyDew 跨平台构建结果"
-          echo "========================================="
-          echo ""
-          echo "  macOS:   ${{ needs.compile-macos.result }}"
-          echo "  Ubuntu:  ${{ needs.compile-ubuntu.result }}"
-          echo "  Windows: ${{ needs.compile-windows.result }}"
-          echo ""
-          echo "========================================="
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Smoke test
+        run: python tests/smoke.py build/honeydew.exe
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: honeydew-windows-x86_64
+          path: build/honeydew.exe
+          retention-days: 14
 
-          if [ "${{ needs.compile-macos.result }}" = "failure" ] || \
-             [ "${{ needs.compile-ubuntu.result }}" = "failure" ] || \
-             [ "${{ needs.compile-windows.result }}" = "failure" ]; then
-            echo "::error::一个或多个平台编译失败"
-            exit 1
-          fi
+  termux:
+    name: Android / Termux (arm64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK
+        run: sdkmanager "ndk;27.1.12297006"
+      - name: Cross-compile
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.1.12297006"
+          ./scripts/build-android.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: honeydew-android-arm64
+          path: build/android/honeydew-arm64-v8a
+          retention-days: 14
 
-          echo "所有平台编译成功"
+  docker:
+    name: Docker image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t honeydew:ci .
+      - name: Validate configuration
+        run: docker run --rm honeydew:ci --check-config

@@ -1,0 +1,32 @@
+services:
+  honeydew:
+    build: .
+    image: honeydew:latest
+    container_name: honeydew
+    restart: unless-stopped
+    # Host networking gives the canary the real source addresses and lets it
+    # use standard service ports. Remove it and use the ports map below if
+    # your Docker host does not support host networking.
+    network_mode: host
+    # ports:
+    #   - "8080:8080"
+    #   - "2222:2222"
+    #   - "2121:2121"
+    #   - "2323:2323"
+    #   - "2525:2525"
+    #   - "13306:13306"
+    #   - "16379:16379"
+    #   - "15432:15432"
+    #   - "5901:5901"
+    #   - "5354:5354/udp"
+    #   - "5354:5354/tcp"
+    volumes:
+      - honeydew-data:/var/lib/honeydew
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  honeydew-data:

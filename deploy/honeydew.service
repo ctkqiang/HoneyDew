@@ -1,0 +1,28 @@
+[Unit]
+Description=HoneyDew multi-protocol honeypot
+Documentation=https://github.com/ctkqiang/HoneyDew
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=honeydew
+Group=honeydew
+WorkingDirectory=/var/lib/honeydew
+ExecStart=/usr/local/bin/honeydew --config /etc/honeydew/honeydew.json
+Restart=on-failure
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/honeydew
+StateDirectory=honeydew
+LogsDirectory=honeydew
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
