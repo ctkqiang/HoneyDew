@@ -118,6 +118,45 @@ and memcached commands, VNC/SOCKS5/MQTT negotiation, and DNS/SIP/SNMP/NTP/TFTP
 datagrams. It never writes to the target disk or executes commands. Use it only
 against a HoneyDew instance you own or are authorized to test.
 
+## MCP threat analysis
+
+`honeydew-mcp` is a read-only MCP stdio server for Claude Desktop, Cursor or a
+custom agent. It reads the audit JSONL files and never executes commands,
+writes firewall rules or talks to the honeypot ports.
+
+```bash
+make build
+make mcp-test
+```
+
+```json
+{
+  "mcpServers": {
+    "honeydew": {
+      "command": "/usr/local/bin/honeydew-mcp",
+      "args": ["--config", "/etc/honeydew/honeydew.json"]
+    }
+  }
+}
+```
+
+Tools: `honeydew_status`, `audit_recent`, `audit_summary`, `mitre_map`,
+`analyze_ip`, `quarantine_plan`, `ioc_export`, `threat_report`,
+`canary_status`, `search_events`. Resources expose status, MITRE mapping and
+recent events; prompts provide `triage-ip`, `daily-threat-report` and
+`quarantine-ip` workflows.
+
+`quarantine_plan` is intentionally read-only. It returns suggested nftables,
+ufw or iptables commands for operator review; the MCP server never applies
+them. MITRE mapping is heuristic: honeypot traffic is intent, not proof of
+compromise. Treat canary, `auth_success` and `exploit_attempt` as the
+high-confidence signals.
+
+Audit records can contain plaintext credentials, hashes and attack payloads.
+Run the MCP server on the analyst host or a controlled management network, not
+on the public internet. In Kubernetes the durable audit trail is on the node
+at `/var/lib/honeydew/logs/audit`; export or mount it read-only for analysis.
+
 ## Install
 
 ### Ubuntu / Debian

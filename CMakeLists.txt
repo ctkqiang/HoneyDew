@@ -14,6 +14,7 @@ option(HONEYDEW_ENABLE_SSH "Build the interactive SSH honeypot (libssh)" ON)
 option(HONEYDEW_REQUIRE_SSH "Fail the build when libssh is unavailable" OFF)
 option(HONEYDEW_BUILD_TESTS "Enable the integration smoke test target" ON)
 option(HONEYDEW_BUILD_ATTACK_EMULATOR "Build the attack emulator" ON)
+option(HONEYDEW_BUILD_MCP "Build the read-only MCP audit server" ON)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -177,6 +178,37 @@ if(HONEYDEW_BUILD_ATTACK_EMULATOR)
     endif()
     target_link_libraries(attack-emulator PRIVATE Threads::Threads)
   endif()
+endif()
+
+
+# ---------------------------------------------------------------------------
+# MCP audit server (read-only)
+# ---------------------------------------------------------------------------
+if(HONEYDEW_BUILD_MCP)
+  add_executable(honeydew-mcp
+    tools/mcp_server.c
+    src/utilities/platform.c
+    src/utilities/json.c
+  )
+  target_include_directories(honeydew-mcp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  if(MSVC)
+    target_compile_options(honeydew-mcp PRIVATE /W4 /std:c11)
+  else()
+    target_compile_options(honeydew-mcp PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  if(WIN32)
+    target_compile_definitions(honeydew-mcp PRIVATE _WIN32_WINNT=0x0601)
+    target_link_libraries(honeydew-mcp PRIVATE ws2_32 bcrypt)
+  else()
+    if(UNIX AND NOT APPLE)
+      target_compile_definitions(honeydew-mcp PRIVATE _GNU_SOURCE _DEFAULT_SOURCE)
+    endif()
+    target_link_libraries(honeydew-mcp PRIVATE Threads::Threads)
+  endif()
+  install(TARGETS honeydew-mcp RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 # ---------------------------------------------------------------------------

@@ -18,11 +18,12 @@ CROSS_CC         ?= x86_64-w64-mingw32-gcc
 EXEEXT           := $(if $(filter Windows_NT,$(OS)),.exe,)
 BINARY            = $(BUILD_DIR)/honeydew$(EXEEXT)
 ATTACK_BIN        := $(BUILD_DIR)/attack-emulator$(EXEEXT)
+MCP_BIN           := $(BUILD_DIR)/honeydew-mcp$(EXEEXT)
 ATTACK_ARGS       ?=
 OPENCANARY_CONFIG = tests/opencanary.json
 
 .PHONY: all help about configure build test smoke check run run-production \
-        check-config print-config list keys attack attack-production \
+        check-config print-config list keys attack attack-production mcp mcp-test \
         install install-ubuntu install-macos install-termux install-windows \
         docker-build docker-run docker-stop docker-test ubsan android windows \
         termux dist docs verify clean distclean
@@ -100,6 +101,14 @@ attack: build
 
 attack-production: build
 	./$(ATTACK_BIN) --config $(CONFIG_PROD) --profile production $(ATTACK_ARGS)
+
+# Read-only MCP stdio server. Configure this command in Claude Desktop,
+# Cursor, or another MCP client instead of running it interactively.
+mcp: build
+	./$(MCP_BIN) --config $(CONFIG)
+
+mcp-test: build
+	$(PYTHON) tests/mcp_smoke.py $(MCP_BIN)
 
 # ---------------------------------------------------------------------------
 # Run
@@ -227,6 +236,8 @@ help:
 	@echo "  list             list listeners and ports"
 	@echo "  attack           run the C attack emulator against a running instance"
 	@echo "  attack-production run it against the production ports"
+	@echo "  mcp              run the read-only MCP stdio server"
+	@echo "  mcp-test         smoke test the MCP server"
 	@echo "  run              start with $(CONFIG)"
 	@echo "  run-production   start with $(CONFIG_PROD)"
 	@echo "  keys             generate keys/ssh_host_rsa_key if missing"

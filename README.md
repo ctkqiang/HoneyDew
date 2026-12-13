@@ -57,6 +57,7 @@
 - [运行在哪里](#运行在哪里)
 - [部署](#部署)
 - [攻击模拟](#攻击模拟)
+- [MCP 威胁分析](#mcp-威胁分析)
 - [平台支持](#平台支持)
 - [安全设计](#安全设计)
 - [开发](#开发)
@@ -811,6 +812,88 @@ make attack-production
 
 ---
 
+## MCP 威胁分析
+
+`honeydew-mcp` 是一个**只读**的 MCP（Model Context Protocol）stdio 服务端，
+把审计 JSONL 暴露给 Claude Desktop、Cursor、自建 agent 等 LLM 客户端。
+它不执行防火墙命令、不修改审计文件、不连接蜜罐端口。
+
+```bash
+make build
+make mcp-test          # 10 项协议/工具冒烟测试
+make mcp               # 交互运行（通常由 MCP 客户端启动）
+```
+
+客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "honeydew": {
+      "command": "/usr/local/bin/honeydew-mcp",
+      "args": ["--config", "/etc/honeydew/honeydew.json"]
+    }
+  }
+}
+```
+
+如果审计目录不在配置默认位置：
+
+```json
+{
+  "mcpServers": {
+    "honeydew": {
+      "command": "/usr/local/bin/honeydew-mcp",
+      "args": ["--audit-dir", "/var/lib/honeydew/logs/audit"]
+    }
+  }
+}
+```
+
+### 工具
+
+| 工具 | 用途 |
+| --- | --- |
+| `honeydew_status` | 配置、审计目录、文件数、记录数、时间范围 |
+| `audit_recent` | 最近事件，可按 IP/协议/级别/事件/时间过滤 |
+| `audit_summary` | 按级别、事件、协议、来源 IP 聚合 |
+| `mitre_map` | 将事件与命令映射到 MITRE ATT&CK 技术和战术 |
+| `analyze_ip` | 单个来源画像：风险分、分类、信号、技术 |
+| `quarantine_plan` | 只读处置建议和示例防火墙命令 |
+| `ioc_export` | 导出 IP、风险、分类、用户名 JSON |
+| `threat_report` | 生成 Markdown 威胁报告和下一步 |
+| `canary_status` | canary 命中次数和最后时间 |
+| `search_events` | 在 detail/user/IP/event 中全文检索 |
+
+还提供 `honeydew://status`、`honeydew://mitre`、`honeydew://audit/recent`
+资源和 `triage-ip`、`daily-threat-report`、`quarantine-ip` 预设 prompt。
+
+### 示例提问
+
+```text
+分析 203.0.113.9 过去 24 小时的行为：它是什么类型的来源？
+把过去 24 小时的审计事件映射到 MITRE ATT&CK，并给出证据。
+哪些 IP 触发了 canary？按风险排序。
+为 203.0.113.9 生成隔离方案；先说明误报风险，不要执行命令。
+导出过去 24 小时的 IOC，并生成一份可直接贴进工单的威胁报告。
+```
+
+### 风险与边界
+
+- MITRE 映射是启发式的：蜜罐记录的是**攻击意图**，不等于攻击成功。
+  不要仅凭 `scan_probe` 就断言某个 IP 已入侵。
+- `analyze_ip` 的分数用于排序，不替代主机/网络取证。`canary`、
+  `auth_success`、`exploit_attempt` 才是高置信度信号。
+- `quarantine_plan` 只生成建议和示例命令，**不会执行**。在云环境里请在
+  安全组/Cloud Firewall/边缘防火墙执行，并先检查共享 NAT、办公网和
+  自有扫描器，避免误封。
+- 审计可能包含明文口令、hash 和攻击载荷。MCP 服务应运行在分析师主机或
+  受控管理网，不要暴露到公网；按组织策略限制日志访问和保留期限。
+- Kubernetes 场景下，审计在节点 `/var/lib/honeydew/logs/audit`；MCP 通常
+  在集群外运行，通过只读挂载/日志导出读取，不要给蜜罐 Pod 增加 API 权限。
+
+---
+
 ## 平台支持
 
 | 平台 | 构建 | 运行 | 说明 |
@@ -952,7 +1035,9 @@ HoneyDew/
 ├── config/honeydew.json       # 开发配置
 ├── deploy/                    # systemd/launchd/Termux/Windows/Kubernetes
 ├── tools/attack.c             # C 攻击模拟器（非破坏性自测）
+├── tools/mcp_server.c         # 只读 MCP 威胁分析服务端
 ├── tests/smoke.py             # 集成测试
+├── tests/mcp_smoke.py         # MCP 冒烟测试
 ├── Dockerfile
 ├── docker-compose.yml
 └── docker-compose.production.yml

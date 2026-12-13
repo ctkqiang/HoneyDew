@@ -24,6 +24,7 @@ RUN apt-get update \
  && install -d -m 0750 -o root -g 10001 /etc/honeydew
 
 COPY --from=build /src/build/honeydew /usr/local/bin/honeydew
+COPY --from=build /src/build/honeydew-mcp /usr/local/bin/honeydew-mcp
 COPY config/honeydew.json /etc/honeydew/honeydew.json
 COPY config/honeydew.production.json /etc/honeydew/honeydew.production.json
 

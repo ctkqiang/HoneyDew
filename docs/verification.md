@@ -90,6 +90,20 @@ The emulator exercises all TCP/UDP listeners, sends fake credentials, and
 triggers the HTTP and DNS canary probes. It does not write to the target or
 execute commands.
 
+## MCP server
+
+```bash
+make mcp-test
+```
+
+```text
+10/10 MCP checks passed
+```
+
+The test exercises `initialize`, `tools/list`, `audit_summary`, `mitre_map`,
+`analyze_ip`, `quarantine_plan`, resources and prompts against a temporary
+audit trail.
+
 ## Kubernetes manifests
 
 ```bash
