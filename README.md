@@ -1085,7 +1085,7 @@ HoneyDew/
 </p>
 
 <p align="center">
-  <img src="https://raw.gitcode.com/ctkqiang_sr/ctkqiang_sr/raw/main/mm_reward_qrcode_1778988737577.png"
+  <img src="docs/donation-qr.png"
        alt="微信扫码捐赠"
        width="240"
        style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />

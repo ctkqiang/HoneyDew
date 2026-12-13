@@ -375,7 +375,7 @@ Docker.
 If HoneyDew is useful to you, you can buy me a coffee via WeChat.
 
 <p align="center">
-  <img src="https://raw.gitcode.com/ctkqiang_sr/ctkqiang_sr/raw/main/mm_reward_qrcode_1778988737577.png"
+  <img src="docs/donation-qr.png"
        alt="WeChat donation QR code"
        width="240"
        style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
