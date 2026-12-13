@@ -55,7 +55,7 @@ jobs:
 
   macos:
     name: macOS arm64
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -69,7 +69,12 @@ jobs:
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
-          NAME="honeydew-${VERSION}-macos-arm64"
+          case "$(uname -m)" in
+            arm64) ARCH="arm64" ;;
+            x86_64) ARCH="x86_64" ;;
+            *) ARCH="$(uname -m)" ;;
+          esac
+          NAME="honeydew-${VERSION}-macos-${ARCH}"
           mkdir -p "dist/${NAME}/bin" "dist/${NAME}/etc/honeydew" \
                    "dist/${NAME}/Library/LaunchDaemons"
           cp build/honeydew build/honeydew-mcp build/attack-emulator "dist/${NAME}/bin/"
@@ -193,7 +198,7 @@ jobs:
             | Platform | Asset |
             |---|---|
             | Linux x86_64 | `honeydew-*-linux-x86_64.tar.gz` |
-            | macOS arm64 | `honeydew-*-macos-arm64.tar.gz` |
+            | macOS arm64/x86_64 | `honeydew-*-macos-*.tar.gz` |
             | Windows x86_64 | `honeydew-*-windows-x86_64.zip` |
             | Termux / Android arm64 | `honeydew-*-termux-arm64.tar.gz` |
 
@@ -217,7 +222,7 @@ jobs:
 
             # macOS arm64
             brew install libssh
-            tar xzf honeydew-*-macos-arm64.tar.gz
+            tar xzf honeydew-*-macos-*.tar.gz
             sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
 
             # Windows: extract the zip and run bin\honeydew.exe

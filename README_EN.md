@@ -215,7 +215,7 @@ git push origin v2.0.0
 | Platform | Asset |
 | --- | --- |
 | Linux x86_64 | `honeydew-<version>-linux-x86_64.tar.gz` |
-| macOS arm64 | `honeydew-<version>-macos-arm64.tar.gz` |
+| macOS arm64 / x86_64 | `honeydew-<version>-macos-<arch>.tar.gz` |
 | Windows x86_64 | `honeydew-<version>-windows-x86_64.zip` |
 | Termux / Android arm64 | `honeydew-<version>-termux-arm64.tar.gz` |
 

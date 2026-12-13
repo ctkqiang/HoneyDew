@@ -171,12 +171,25 @@ def http_request(port, method, path, body=None, headers=None):
         request += f"Content-Length: {len(body)}\r\n"
     request += "Connection: close\r\n\r\n"
     connection.sendall(request.encode() + (body or b""))
+    connection.settimeout(5)
     data = b""
+    expected = None
     while True:
         chunk = connection.recv(65535)
         if not chunk:
             break
         data += chunk
+        header_end = data.find(b"\r\n\r\n")
+        if header_end >= 0 and expected is None:
+            for line in data[:header_end].split(b"\r\n")[1:]:
+                if line.lower().startswith(b"content-length:"):
+                    try:
+                        expected = int(line.split(b":", 1)[1].strip())
+                    except ValueError:
+                        expected = None
+                    break
+        if expected is not None and len(data) >= header_end + 4 + expected:
+            break
     connection.close()
     return data
 

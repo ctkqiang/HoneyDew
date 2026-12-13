@@ -308,7 +308,7 @@ git push origin v2.0.0
 | 平台 | 文件 | 内容 |
 | --- | --- | --- |
 | Linux x86_64 | `honeydew-<版本>-linux-x86_64.tar.gz` | `honeydew`、`honeydew-mcp`、`attack-emulator`、配置、systemd 单元 |
-| macOS arm64 | `honeydew-<版本>-macos-arm64.tar.gz` | 三个二进制、配置、launchd plist |
+| macOS arm64 / x86_64 | `honeydew-<版本>-macos-<架构>.tar.gz` | 三个二进制、配置、launchd plist |
 | Windows x86_64 | `honeydew-<版本>-windows-x86_64.zip` | 三个 `.exe`、配置、PowerShell 安装脚本 |
 | Termux / Android arm64 | `honeydew-<版本>-termux-arm64.tar.gz` | 三个 arm64 二进制、配置、`install.sh` |
 
