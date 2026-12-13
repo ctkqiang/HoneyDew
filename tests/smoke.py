@@ -175,7 +175,10 @@ def http_request(port, method, path, body=None, headers=None):
     data = b""
     expected = None
     while True:
-        chunk = connection.recv(65535)
+        try:
+            chunk = connection.recv(65535)
+        except socket.timeout:
+            break
         if not chunk:
             break
         data += chunk
