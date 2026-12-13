@@ -115,8 +115,12 @@ jobs:
             -DHONEYDEW_ENABLE_SSH=OFF \
             -DCMAKE_EXE_LINKER_FLAGS="-static"
           cmake --build build --parallel
-      - name: Smoke test
-        run: python tests/smoke.py build/honeydew.exe
+      - name: Validate portable binaries
+        run: |
+          ./build/honeydew.exe --version
+          ./build/honeydew.exe --config config/honeydew.json --check-config
+          ./build/honeydew-mcp.exe --version
+          ./build/attack-emulator.exe --version
       - name: Package
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
