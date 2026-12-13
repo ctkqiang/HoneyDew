@@ -36,7 +36,7 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -69,21 +69,26 @@ jobs:
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-libssh
-            mingw-w64-x86_64-pkgconf
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-python
-      - name: Build
+      - name: Build portable binaries
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release             -DHONEYDEW_ENABLE_SSH=OFF             -DCMAKE_EXE_LINKER_FLAGS="-static"
           cmake --build build --parallel
-      - name: Smoke test
-        run: python tests/smoke.py build/honeydew.exe
+      - name: Validate portable binaries
+        run: |
+          ./build/honeydew.exe --version
+          ./build/honeydew.exe --config config/honeydew.json --check-config
+          ./build/honeydew-mcp.exe --version
+          ./build/attack-emulator.exe --version
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: honeydew-windows-x86_64
-          path: build/honeydew.exe
+          path: |
+            build/honeydew.exe
+            build/honeydew-mcp.exe
+            build/attack-emulator.exe
           retention-days: 14
 
   termux:
@@ -91,18 +96,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
-        run: sdkmanager "ndk;27.1.12297006"
-      - name: Cross-compile
+      - name: Install Android NDK
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.1.12297006"
-          ./scripts/build-android.sh
-      - name: Upload artifact
+          curl -fsSL https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -o /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27b" >> "$GITHUB_ENV"
+      - name: Cross-compile
+        run: ./scripts/build-android.sh
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: honeydew-android-arm64
-          path: build/android/honeydew-arm64-v8a
+          path: |
+            build/android/honeydew
+            build/android/honeydew-mcp
+            build/android/attack-emulator
           retention-days: 14
 
   docker:
