@@ -55,7 +55,7 @@ jobs:
 
   macos:
     name: macOS arm64
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -135,16 +135,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
+      - name: Install Android NDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;27.1.12297006"
+          curl -fsSL https://dl.google.com/android/repository/android-ndk-r27b-linux.zip -o /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27b" >> "$GITHUB_ENV"
       - name: Cross-compile
-        run: |
-          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          export ANDROID_NDK_HOME="$SDK/ndk/27.1.12297006"
-          ./scripts/build-android.sh
+        run: ./scripts/build-android.sh
       - name: Package
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
