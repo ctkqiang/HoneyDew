@@ -375,10 +375,13 @@ Docker.
 If HoneyDew is useful to you, you can buy me a coffee via WeChat.
 
 <p align="center">
+  <!-- QR source: https://github.com/ctkqiang/PwnCamera -->
   <img src="docs/donation-qr.png"
        alt="WeChat donation QR code"
        width="240"
        style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
+  <br>
+  <sub>QR source: <a href="https://github.com/ctkqiang/PwnCamera">PwnCamera</a></sub>
 </p>
 
 ## License

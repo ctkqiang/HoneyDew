@@ -1073,23 +1073,28 @@ HoneyDew/
 
 ---
 
+<div align="center">
+
 ## 支持
 
 - 使用问题与缺陷：<https://github.com/ctkqiang/HoneyDew/issues>
 - 安全问题：按 [SECURITY.md](SECURITY.md) 私下报告，不要开公开 issue
 - 生产部署前请阅读[安全设计](#安全设计)和[部署](#部署)两节
 
-<p align="center">
-  <strong>微信扫码捐赠</strong><br>
-  <sub>如果 HoneyDew 对你有帮助，欢迎请我喝杯咖啡。</sub>
-</p>
+<p>如果您觉得本项目对您有帮助，欢迎请我喝杯咖啡。</p>
+<p><sub>您的支持是我持续维护和改进的动力</sub></p>
 
-<p align="center">
-  <img src="docs/donation-qr.png"
-       alt="微信扫码捐赠"
-       width="240"
-       style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
-</p>
+<strong>微信扫码捐赠</strong><br><br>
+
+<!-- QR source: https://github.com/ctkqiang/PwnCamera -->
+<img src="docs/donation-qr.png"
+     alt="微信扫码捐赠"
+     width="240"
+     style="border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
+
+<p><sub>二维码来源：<a href="https://github.com/ctkqiang/PwnCamera">PwnCamera</a></sub></p>
+
+</div>
 
 ---
 
