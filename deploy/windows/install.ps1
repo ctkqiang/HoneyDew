@@ -37,6 +37,7 @@ if ($Uninstall) {
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $Binary) {
   $candidates = @(
+    (Join-Path $PSScriptRoot "bin\honeydew.exe"),
     (Join-Path $repo "build-win\honeydew.exe"),
     (Join-Path $repo "build\honeydew.exe"),
     (Join-Path $PSScriptRoot "honeydew.exe")
@@ -53,11 +54,16 @@ Copy-Item -Force $Binary $targetBinary
 
 $configPath = Join-Path $InstallDir "honeydew.json"
 if (-not (Test-Path $configPath)) {
-  $sample = Join-Path $repo "config\honeydew.json"
-  if (Test-Path $sample) {
+  $samples = @(
+    (Join-Path $repo "config\honeydew.json"),
+    (Join-Path $PSScriptRoot "etc\honeydew\honeydew.json"),
+    (Join-Path $PSScriptRoot "config\honeydew.json")
+  )
+  $sample = $samples | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($sample) {
     Copy-Item $sample $configPath
   } else {
-    throw "Sample configuration not found: $sample"
+    throw "Sample configuration not found"
   }
 }
 

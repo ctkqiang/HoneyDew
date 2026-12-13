@@ -201,6 +201,40 @@ provides a banner-only SSH listener.
 docker compose up -d --build
 ```
 
+## Releases
+
+Pushing a `v*` tag triggers
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds,
+tests, packages and publishes four platform assets plus `SHA256SUMS`.
+
+```bash
+git tag v2.0.0
+git push origin v2.0.0
+```
+
+| Platform | Asset |
+| --- | --- |
+| Linux x86_64 | `honeydew-<version>-linux-x86_64.tar.gz` |
+| macOS arm64 | `honeydew-<version>-macos-arm64.tar.gz` |
+| Windows x86_64 | `honeydew-<version>-windows-x86_64.zip` |
+| Termux / Android arm64 | `honeydew-<version>-termux-arm64.tar.gz` |
+
+Every archive contains `honeydew`, `honeydew-mcp`, `attack-emulator` and the
+configuration. Linux requires `libssh-4`; macOS requires Homebrew `libssh`.
+Windows and Termux release binaries are portable and use banner-only SSH; build
+from source with libssh for interactive SSH.
+
+```bash
+tar xzf honeydew-*-linux-x86_64.tar.gz
+sudo apt install libssh-4
+sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
+
+# Termux
+tar xzf honeydew-*-termux-arm64.tar.gz
+cd honeydew-*-termux-arm64
+bash install.sh
+```
+
 ## Commands
 
 ```text

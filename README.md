@@ -48,6 +48,7 @@
 - [架构](#架构)
 - [工作原理](#工作原理)
 - [安装](#安装)
+- [发布与下载](#发布与下载)
 - [命令](#命令)
 - [监听器](#监听器)
 - [配置](#配置)
@@ -287,6 +288,65 @@ cmake --build build --parallel
 ```bash
 cmake -S . -B build -DHONEYDEW_ENABLE_SSH=OFF
 cmake --build build --parallel
+```
+
+---
+
+## 发布与下载
+
+推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)，
+自动构建、测试、打包四个平台，生成 `SHA256SUMS` 并创建 GitHub Release。
+
+```bash
+git tag v2.0.0
+git push origin v2.0.0
+# 也可以在 Actions -> Release -> Run workflow 手工输入 tag
+```
+
+发布资产：
+
+| 平台 | 文件 | 内容 |
+| --- | --- | --- |
+| Linux x86_64 | `honeydew-<版本>-linux-x86_64.tar.gz` | `honeydew`、`honeydew-mcp`、`attack-emulator`、配置、systemd 单元 |
+| macOS arm64 | `honeydew-<版本>-macos-arm64.tar.gz` | 三个二进制、配置、launchd plist |
+| Windows x86_64 | `honeydew-<版本>-windows-x86_64.zip` | 三个 `.exe`、配置、PowerShell 安装脚本 |
+| Termux / Android arm64 | `honeydew-<版本>-termux-arm64.tar.gz` | 三个 arm64 二进制、配置、`install.sh` |
+
+安装示例：
+
+```bash
+# Linux（需要 libssh-4 运行库）
+tar xzf honeydew-*-linux-x86_64.tar.gz
+sudo apt install libssh-4
+sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
+sudo install -d /etc/honeydew
+sudo install -m 0640 honeydew-*/etc/honeydew/honeydew.json /etc/honeydew/
+
+# macOS（需要 Homebrew libssh）
+brew install libssh
+tar xzf honeydew-*-macos-arm64.tar.gz
+sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
+
+# Windows：解压 zip，管理员 PowerShell
+.\install.ps1 -Binary .\bin\honeydew.exe
+
+# Termux
+tar xzf honeydew-*-termux-arm64.tar.gz
+cd honeydew-*-termux-arm64
+bash install.sh
+```
+
+说明：
+
+- Linux/macOS 发布包使用 libssh，SSH 支持真实密钥交换和密码交互。
+- Windows/Termux 发布包为**可移植构建**，SSH 为 banner-only；需要交互 SSH 时
+  按[从源码构建](#从源码构建)安装 libssh 后重新编译。
+- 每个资产都同时附带 `honeydew-mcp`（LLM 分析）和 `attack-emulator`
+  （自测）；Termux 安装脚本会安装三个二进制。
+- 下载后先校验：
+
+```bash
+sha256sum -c SHA256SUMS
 ```
 
 ---

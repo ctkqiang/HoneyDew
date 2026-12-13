@@ -1,0 +1,232 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v2.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libssh-dev python3
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          python3 tests/smoke.py build/honeydew
+      - name: Package
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          NAME="honeydew-${VERSION}-linux-x86_64"
+          mkdir -p "dist/${NAME}/bin" "dist/${NAME}/etc/honeydew" \
+                   "dist/${NAME}/lib/systemd/system"
+          cp build/honeydew build/honeydew-mcp build/attack-emulator "dist/${NAME}/bin/"
+          cp config/honeydew.json config/honeydew.production.json "dist/${NAME}/etc/honeydew/"
+          cp deploy/honeydew.service "dist/${NAME}/lib/systemd/system/"
+          cp README.md README_EN.md LICENSE SECURITY.md "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*.tar.gz*
+          retention-days: 7
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install libssh cmake pkg-config
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          python3 tests/smoke.py build/honeydew
+      - name: Package
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          NAME="honeydew-${VERSION}-macos-arm64"
+          mkdir -p "dist/${NAME}/bin" "dist/${NAME}/etc/honeydew" \
+                   "dist/${NAME}/Library/LaunchDaemons"
+          cp build/honeydew build/honeydew-mcp build/attack-emulator "dist/${NAME}/bin/"
+          cp config/honeydew.json config/honeydew.production.json "dist/${NAME}/etc/honeydew/"
+          cp deploy/xin.ctkqiang.honeydew.plist "dist/${NAME}/Library/LaunchDaemons/"
+          cp README.md README_EN.md LICENSE SECURITY.md "dist/${NAME}/"
+          otool -L build/honeydew > "dist/${NAME}/OTOOL.txt"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*.tar.gz*
+          retention-days: 7
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+            zip
+      - name: Build portable binaries
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHONEYDEW_ENABLE_SSH=OFF \
+            -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build build --parallel
+      - name: Smoke test
+        run: python tests/smoke.py build/honeydew.exe
+      - name: Package
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          NAME="honeydew-${VERSION}-windows-x86_64"
+          mkdir -p "dist/${NAME}/bin" "dist/${NAME}/etc/honeydew"
+          cp build/honeydew.exe build/honeydew-mcp.exe build/attack-emulator.exe "dist/${NAME}/bin/"
+          cp config/honeydew.json config/honeydew.production.json "dist/${NAME}/etc/honeydew/"
+          cp deploy/windows/install.ps1 "dist/${NAME}/install.ps1"
+          cp README.md README_EN.md LICENSE SECURITY.md "dist/${NAME}/"
+          (cd dist && zip -r "${NAME}.zip" "${NAME}")
+          (cd dist && sha256sum "${NAME}.zip" > "${NAME}.zip.sha256")
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip*
+
+  termux:
+    name: Termux / Android arm64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.1.12297006"
+      - name: Cross-compile
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          export ANDROID_NDK_HOME="$SDK/ndk/27.1.12297006"
+          ./scripts/build-android.sh
+      - name: Package
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          NAME="honeydew-${VERSION}-termux-arm64"
+          mkdir -p "dist/${NAME}/bin" "dist/${NAME}/etc/honeydew"
+          cp build/android/honeydew build/android/honeydew-mcp \
+             build/android/attack-emulator "dist/${NAME}/bin/"
+          cp config/honeydew.json "dist/${NAME}/etc/honeydew/"
+          cp deploy/termux/install-release.sh "dist/${NAME}/install.sh"
+          chmod 0755 "dist/${NAME}/install.sh"
+          cp README.md README_EN.md LICENSE SECURITY.md "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-termux
+          path: dist/*.tar.gz*
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [linux, macos, windows, termux]
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          ls -lh
+          cat SHA256SUMS
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: HoneyDew ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            HoneyDew multi-protocol honeypot release.
+
+            | Platform | Asset |
+            |---|---|
+            | Linux x86_64 | `honeydew-*-linux-x86_64.tar.gz` |
+            | macOS arm64 | `honeydew-*-macos-arm64.tar.gz` |
+            | Windows x86_64 | `honeydew-*-windows-x86_64.zip` |
+            | Termux / Android arm64 | `honeydew-*-termux-arm64.tar.gz` |
+
+            - Linux and macOS builds include libssh and interactive SSH.
+            - Windows and Termux release builds are portable and use banner-only
+              SSH; build from source with libssh for interactive SSH.
+            - Every asset includes `honeydew`, `honeydew-mcp` and
+              `attack-emulator` where supported.
+            - Linux runtime dependency: `sudo apt install libssh-4`.
+            - macOS runtime dependency: `brew install libssh`.
+            - Termux: extract, then `bash install.sh`.
+            - Verify downloads with `SHA256SUMS`.
+
+            ```bash
+            # Linux x86_64
+            tar xzf honeydew-*-linux-x86_64.tar.gz
+            sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
+            sudo install -d /etc/honeydew
+            sudo install -m 0640 honeydew-*/etc/honeydew/honeydew.json /etc/honeydew/
+            sudo honeydew --config /etc/honeydew/honeydew.json --check-config
+
+            # macOS arm64
+            brew install libssh
+            tar xzf honeydew-*-macos-arm64.tar.gz
+            sudo install -m 0755 honeydew-*/bin/honeydew /usr/local/bin/
+
+            # Windows: extract the zip and run bin\honeydew.exe
+            # Termux: tar xzf honeydew-*-termux-arm64.tar.gz && bash install.sh
+            ```
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
