@@ -363,7 +363,7 @@ idea is reused.
 | --- | --- | --- |
 | Ubuntu 24.04 / Debian | Verified | 53/53 smoke test in Docker (aarch64) |
 | macOS 14+ | Verified | 53/53 smoke test on Apple Silicon |
-| Windows x86_64 | Verified cross-build | CI smoke test (MSYS2) |
+| Windows x86_64 | Verified cross-build | CI build + config validation |
 | Termux / Android arm64 | Verified NDK API 24 build | Run on device |
 | Docker | Verified | Verified |
 

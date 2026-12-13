@@ -60,8 +60,9 @@ file build-win/honeydew.exe
 build-win/honeydew.exe: PE32+ executable (console) x86-64, for MS Windows
 ```
 
-The Windows job in CI builds with MSYS2 + libssh and runs the same smoke
-suite.
+The Windows job in CI builds a static portable executable with MSYS2 (SSH is
+banner-only in the release build) and validates `--version` and
+`--check-config`; Ubuntu and macOS run the full smoke suite.
 
 ## Termux / Android arm64
 

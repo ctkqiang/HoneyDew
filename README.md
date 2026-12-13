@@ -960,7 +960,7 @@ make mcp               # 交互运行（通常由 MCP 客户端启动）
 | --- | --- | --- | --- |
 | Ubuntu 24.04 / Debian | 已验证 | 已验证 | Docker aarch64 上 53/53 smoke test 通过 |
 | macOS 14+ (Apple Silicon) | 已验证 | 已验证 | 本机 53/53 smoke test 通过 |
-| Windows 10/11 x86_64 | 已验证交叉编译 | CI 配置运行 smoke test | MinGW-w64 产物；MSYS2 + libssh 可启用交互 SSH |
+| Windows 10/11 x86_64 | 已验证交叉编译 | CI 构建与配置校验 | 发布包为静态 banner-only SSH；源码 + libssh 可启用交互 SSH |
 | Termux / Android arm64 | 已验证交叉编译 | 设备上运行 | NDK API 24 产物；SSH 默认 banner-only，`pkg install libssh` 后可交互 |
 | Docker | 已验证 | 已验证 | Ubuntu 24.04 多阶段构建 |
 
@@ -1060,7 +1060,7 @@ Ubuntu 24.04 (aarch64): 53/53 checks passed
 
 - Ubuntu 构建 + smoke test；
 - macOS 构建 + smoke test；
-- Windows（MSYS2 + libssh）构建 + smoke test；
+- Windows（MSYS2）静态便携构建 + 配置校验；发布包 SSH 为 banner-only；
 - Android NDK arm64 交叉编译（Termux 产物）；
 - Docker 构建与 `--check-config`。
 
